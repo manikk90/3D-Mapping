@@ -2,3 +2,4 @@ node_modules
 dist-artifact
 .DS_Store
 .env
+.world-builder

@@ -90,6 +90,15 @@ export function initBridge(app, env) {
       const c = await b.storyboardCanvas();
       return { png: c.toDataURL("image/png").split(",")[1], frames: b.plan.frames.length };
     },
+    set_board_plan: async ({ plan, aspect = "16:9" }) => {
+      const b = app.board;
+      app.setAppMode("board");
+      b.state.aspect = aspect;
+      await b.setPlan(plan, { build: true });
+      const p = b.plan;
+      if (!p) throw new Error(b.state.status || "That plan couldn't be used.");
+      return { title: p.title, scenes: p.scenes.map((s, i) => ({ scene: i + 1, title: s.title, built: s.built, light: s.light })), frames: p.frames.length, status: b.state.status };
+    },
     render_board: () => {
       if (!app.world.cameras.length) throw new Error("No cameras yet.");
       const c = shotSheet({ scene: app.scene, cameras: app.world.cameras, ctx: app.camCtx(), getLabels: () => app.labelsForRender(), exposure: app.renderer.toneMappingExposure });
@@ -100,6 +109,7 @@ export function initBridge(app, env) {
   es.onmessage = async (msg) => {
     let data;
     try { data = JSON.parse(msg.data); } catch { return; }
+    if (data.notify) return onNotify(data);
     const { id, cmd, args } = data;
     if (!announced) { announced = true; app.notify({ title: "🤖 An AI app is connected", body: "An MCP client is driving World Builder. You'll see its changes live; Ctrl+Z undoes them.", ms: 6000 }); }
     try {
@@ -108,5 +118,20 @@ export function initBridge(app, env) {
       reply({ id, ok: true, result: await fn(args || {}) });
     } catch (err) { reply({ id, ok: false, error: err.message }); }
   };
+  // A web AI app (e.g. ChatGPT) is logging in through the remote MCP endpoint: ask the person here.
+  function onNotify(n) {
+    if (n.notify === "remote_login") {
+      const decide = (allow) => fetch("/api/remote/approve", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ req: n.req, allow }) }).then(() => { app.closeModal(); app.notify({ title: allow ? `✅ ${n.client} connected` : "Login denied", body: allow ? "It can now read and edit your scenes and render shots. Disconnect any time in ⚙ AI & MCP." : "", ms: 5000 }); });
+      const { h } = app;
+      app.box.replaceChildren(
+        h("h3", {}, `🔐 ${n.client} wants to connect`, h("button", { onclick: () => decide(false) }, "✕")),
+        h("p", { className: "full" }, `${n.client} is asking to control World Builder through MCP: read and edit your scenes, build boards and render shots. Allow it only if you started this from your own ${n.client} account.`),
+        h("div", { className: "btns full", style: "justify-content:flex-end" }, h("button", { onclick: () => decide(false) }, "Deny"), h("button", { className: "primary", onclick: () => decide(true) }, "Allow")));
+      app.modal.classList.add("show");
+    } else if (n.notify === "remote_login_done" && app.modal.classList.contains("show") && app.box.textContent.includes("wants to connect")) {
+      app.closeModal();
+      if (n.allow) app.notify({ title: `✅ ${n.client} connected`, body: "Logged in with the code.", ms: 4000 });
+    }
+  }
   return { es, handlers };
 }

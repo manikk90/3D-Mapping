@@ -6,7 +6,7 @@ import { renderShot } from "./render.js";
 import { camPosition, lookTarget, ASPECTS } from "./cameras.js";
 import { LIB, COVERAGE, entry, label, describeSpec, suggest, moodTags } from "./shotlib.js";
 import { frameContext, solveFrame, applyLighting, lightScope } from "./framing.js";
-import { framesFromCoverage, normalizeFrame, sceneBrief, offlinePlan } from "./planner.js";
+import { framesFromCoverage, normalizeFrame, sceneBrief, offlinePlan, normalizePlan } from "./planner.js";
 import { makeSearch, openPicker } from "./libui.js";
 
 const PREFIX = "▣ ";
@@ -104,6 +104,18 @@ export function initBoard(app) {
     working = false;
     if (build) await buildAll();
   }
+  // A plan written elsewhere (an AI app over MCP): scenes may carry a full world JSON as their set.
+  async function setPlan(raw, { build = true } = {}) {
+    if (working) throw new Error("The board is busy, try again in a moment.");
+    const plan = normalizePlan(raw, {});
+    (raw?.scenes || []).forEach((s, i) => { if (plan.scenes[i] && s?.world && typeof s.world === "object") plan.scenes[i].prebuilt = s.world; });
+    plan.scenes.forEach((s) => { s.built = false; s.lookApplied = null; });
+    if (!plan.frames.length) throw new Error("The plan has no frames.");
+    app.freshProject();
+    st.plan = plan; st.active = 0; st.sel = null; st.mode = "story"; st.text = raw?.logline || plan.logline || ""; renders.clear(); notes.clear();
+    renderPanel(panelEl); save();
+    if (build) await buildAll();
+  }
   async function suggestForScene() {
     if (working) return;
     working = true;
@@ -191,8 +203,11 @@ export function initBoard(app) {
         if (!s.built) {
           if (p.scenes[st.active]?.built) p.scenes[st.active].world = clone(app.world);
           setStatus(`Scene ${i + 1}/${n} · building the set “${s.title}”…`);
-          const img = s.image != null ? st.images[s.image] : n === 1 ? st.images[0] : null;
-          await app.runAgent({ prompt: sceneBrief(s), image: img || null, editing: false, quiet: true, detail: app.ui.detail });
+          if (s.prebuilt) { app.setWorld({ title: s.title, ...s.prebuilt }); delete s.prebuilt; } // a set written by the planner (e.g. an AI app over MCP)
+          else {
+            const img = s.image != null ? st.images[s.image] : n === 1 ? st.images[0] : null;
+            await app.runAgent({ prompt: sceneBrief(s), image: img || null, editing: false, quiet: true, detail: app.ui.detail });
+          }
           st.active = i;
           reconcileCast(s);
           s.built = true; s.lookApplied = null; s.current = false;
@@ -680,7 +695,7 @@ export function initBoard(app) {
     },
     renameCamera(old, name) { for (const f of st.plan?.frames || []) if (f.cam === old) f.cam = name; save(); },
     save, load, restore, snapshot, reset() { load(null); }, remove(pid) { try { localStorage.removeItem(KEY(pid)); } catch {} }, keyOf: KEY,
-    planStory, buildAll, addCoverage, addFrame, renderScene, exportStoryboard, exportCSV, sendToVideo, switchScene, storyboardCanvas, describeSpec,
+    planStory, setPlan, buildAll, addCoverage, addFrame, renderScene, exportStoryboard, exportCSV, sendToVideo, switchScene, storyboardCanvas, describeSpec,
     setText(t) { st.text = t; st.mode = "story"; refreshRead(); renderPanel(panelEl); },
     get frames() { return st.plan?.frames || []; }, get plan() { return st.plan; }, renders, state: st,
     // compatibility with older callers

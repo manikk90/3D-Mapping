@@ -7,7 +7,8 @@
     "test": "echo \"Error: no test specified\" && exit 1",
     "start": "node server.mjs",
     "artifact": "node scripts/build-artifact.mjs",
-    "mcp": "node mcp-server.mjs"
+    "mcp": "node mcp-server.mjs",
+    "tunnel": "npx -y cloudflared tunnel --url http://localhost:5173"
   },
   "keywords": [],
   "author": "",

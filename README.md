@@ -102,9 +102,39 @@ claude mcp add world-builder -- node /path/to/world-builder/mcp-server.mjs
 }
 ```
 
-Tools: `plan_board` (a story → planned, built and rendered storyboard), `storyboard` (the annotated board as a PNG), `get_scene`, `set_scene`, `build_world`, `add_object`, `add_character` (with `face` to turn toward someone), `add_crowd`, `add_light`, `add_camera` (presets or explicit), `update_item`, `remove_item`, `animate_character`, `set_lock`, `list_shots` (shot type, lens, who is in frame, key light, ready prompt), `render_shot` (PNG), `render_board` (PNG). Locked items refuse edits from MCP too.
+Tools: `plan_board` (a story → planned, built and rendered storyboard by the app's engine), `set_board_plan` (build a board from a plan the AI app wrote, scenes may include full world JSON), `storyboard` (the annotated board as a PNG), `world_format` and `board_plan_format` (the formats and every shot-library id), `get_scene`, `set_scene`, `build_world`, `add_object`, `add_character` (with `face` to turn toward someone), `add_crowd`, `add_light`, `add_camera` (presets or explicit), `update_item`, `remove_item`, `animate_character`, `set_lock`, `list_shots` (shot type, lens, who is in frame, key light, ready prompt), `render_shot` (PNG), `render_board` (PNG). Locked items refuse edits from MCP too.
 
 MCP needs the local app; the claude.ai Artifact can't run it.
+
+### ChatGPT and other web AI apps (remote MCP with one-click login)
+
+ChatGPT runs in the cloud, so it can't reach `localhost`. World Builder therefore serves a second MCP endpoint, `/mcp` (Streamable HTTP), with its own OAuth login, which a tunnel makes reachable:
+
+1. Run `npm start` and keep World Builder open in your browser.
+2. In a second terminal, start a tunnel:
+
+   ```bash
+   npm run tunnel
+   ```
+
+   This is a Cloudflare quick tunnel and needs no account; `ngrok http 5173` also works. It prints an `https://…` address.
+3. In ChatGPT: Settings → Apps & Connectors → Advanced → turn on **Developer mode** → **Create**. Use the URL `https://<your-tunnel>/mcp` and Authentication **OAuth**. ⚙ AI & MCP shows the exact URL with a Copy button once the tunnel has been used.
+4. A login page opens. Click **Allow** in World Builder, or type the 6-digit login code shown in ⚙ AI & MCP. That's it.
+
+ChatGPT can then:
+- write the scenes itself (`world_format`, `set_scene`, `add_*`);
+- plan whole storyboards (`board_plan_format` + `set_board_plan`);
+- render frames (`render_shot`, `storyboard`), which you can turn into images in the same chat.
+
+No Claude key is needed for this.
+
+Safety:
+- Through the tunnel only `/mcp`, the OAuth endpoints and a landing page answer. The editor, its APIs (including any Claude key on the server) and the bridge only answer requests from this computer.
+- Logins need your Allow or the code, and use PKCE.
+- Tokens are stored in `.world-builder/` (git-ignored). **Disconnect all AI apps** in ⚙ revokes them.
+- Stop the tunnel when you're done.
+
+Developer mode, plan availability and menu names are ChatGPT's and can change; check OpenAI's current docs if a step looks different.
 
 ## Open it on claude.ai (no API key)
 
@@ -154,8 +184,8 @@ Orbit view: left-drag rotate, right-drag pan, scroll zoom, arrow keys move (when
 
 ## How it works
 - `schema.mjs`: the world format (Zod), enforced with structured outputs on the Claude API.
-- `server.mjs`: Claude API and OpenAI-compatible engines, the image-prompt writer, and the MCP bridge (SSE to the open tab).
-- `mcp-server.mjs`: the MCP server (stdio) that calls the bridge.
+- `server.mjs`: Claude API and OpenAI-compatible engines, the image-prompt writer, the MCP bridge (SSE to the open tab), and the remote `/mcp` endpoint.
+- `mcp-tools.mjs`: the MCP tools, shared by `mcp-server.mjs` (stdio, for Claude Desktop / Code / Cursor) and `/mcp` (HTTP, for ChatGPT and web AI apps) · `remote.mjs`: OAuth login (dynamic registration, PKCE, Allow-in-app or code) and the network guard.
 - `public/app.js`: editor core (selection, placing, drag & drop, locks, keymap, inspector, chat, undo, projects).
 - `public/home.js` menu and ⚙ settings · `board.js` Quick Board · `video.js` + `anim.js` timeline and actions · `crowd.js` crowds.
 - `public/shotlib.js` the shot library (sizes, angles, viewpoints, composition, lighting, moves, coverage presets, smart suggestions, search) · `framing.js` auto-framing and lighting setups · `planner.js` story → scenes + shot list (AI prompt, validation, offline planner) · `libui.js` search box and pickers · `history.js` versions, Trash and backups (IndexedDB).

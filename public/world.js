@@ -351,8 +351,10 @@ export function buildWorld(world, scene, renderer) {
     scene.fog = env.fog > 0.05 ? new THREE.FogExp2(new THREE.Color(env.background), (env.fog * 2.4) / size) : null;
   } else {
     scene.background = null;
-    root.add(makeSky(sky));
-    if (sky.stars) root.add(makeStars());
+    // keep the sky dome and stars inside the cameras' far plane (far = max(500, size * 20)), or small sets get a black sky
+    const R = Math.max(500, size * 20) * 0.9;
+    const dome = makeSky(sky); dome.scale.setScalar(R / 4000); root.add(dome);
+    if (sky.stars) { const st = makeStars(); st.scale.setScalar(R / 3600); root.add(st); }
     const fogDensity = Math.max(0, Math.min(1, env.fog)) * 0.012 + 0.0004;
     scene.fog = new THREE.FogExp2(new THREE.Color(sky.bottom), (fogDensity * 200) / size);
   }

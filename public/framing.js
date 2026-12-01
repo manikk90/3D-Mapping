@@ -200,8 +200,8 @@ export function solveFrame(spec, fc) {
         for (const q of body) {
           const d = q.clone().sub(P), depth = d.dot(axis);
           if (depth <= 0.05) continue;
-          if (Math.abs(d.dot(up) / depth) / tv > 1) continue; // above or below the frame
-          nearest = Math.min(nearest, Math.abs(d.dot(right) / depth) / th);
+          if ((Math.abs(d.dot(up)) - 0.12) / depth / tv > 1) continue; // above or below the frame
+          nearest = Math.min(nearest, (Math.abs(d.dot(right)) - 0.13) / depth / th); // inner edge of a ~13 cm thick body part
         }
         if (nearest >= want) break;
       }

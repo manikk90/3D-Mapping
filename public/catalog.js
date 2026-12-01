@@ -11,6 +11,7 @@ export const SIZED_KINDS = ["room", "bridge", "wall", "fence", "road", "box", "s
 export const KINDS = [...COMPOSITE_KINDS, ...SIZED_KINDS];
 export const CHARACTER_TYPES = ["man", "woman", "youth", "child"];
 export const POSES = ["stand", "sit", "walk", "talk", "wave", "point", "crouch", "lie"];
+const CHAR_COLORS = ["#5fd35f", "#e0905a", "#5aa0e0", "#b07ae0", "#e0d05a", "#e07aa8", "#5ad0c8", "#c8c8c8"]; // same as characters.js PALETTE
 export const ASPECT_KEYS = ["16:9", "2.39:1", "4:3", "1:1", "9:16"];
 export const CAMERA_MOVES = ["static", "push_in", "dolly_in", "dolly_out", "truck_left", "truck_right", "pan_left", "pan_right", "tilt_up", "tilt_down", "crane_up", "crane_down", "orbit_left", "orbit_right", "zoom_in", "zoom_out", "crash_zoom", "dolly_zoom", "whip_pan", "handheld"];
 export const CROWD_TYPES = ["standing", "walking", "seated", "conversation", "rally", "queue", "mixed"];
@@ -108,7 +109,7 @@ export function sanitizeWorld(raw) {
     names.add(name);
     return {
       name, type: oneOf(c.type, CHARACTER_TYPES, "man"), x: num(c.x), z: num(c.z), rot_y: num(c.rot_y),
-      pose: oneOf(c.pose, POSES, "stand"), color: hex(c.color), show_label: c.show_label !== false,
+      pose: oneOf(c.pose, POSES, "stand"), color: hex(c.color) || CHAR_COLORS[i % CHAR_COLORS.length], show_label: c.show_label !== false,
       ...(num(c.y) ? { y: num(c.y) } : {}),
       ...(c.joints && typeof c.joints === "object" ? { joints: cleanJoints(c.joints) } : {}),
       ...(Array.isArray(c.actions) && c.actions.length ? { actions: cleanActions(c.actions) } : {}),

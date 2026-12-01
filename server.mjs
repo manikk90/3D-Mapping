@@ -6,6 +6,10 @@ import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { WorldSchema, PlanSchema, KINDS, normalizeWorld } from "./schema.mjs";
 import { planTask, PLAN_FORMAT, normalizePlan, offlinePlan } from "./public/planner.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { registerTools, SERVER_INFO, INSTRUCTIONS } from "./mcp-tools.mjs";
+import { createRemote } from "./remote.mjs";
 import { offlineWorld } from "./public/offline.js";
 import { SYSTEM, FORMAT } from "./public/prompt.js";
 import { PROMPT_RULES } from "./public/agent-prompts.js";
@@ -22,6 +26,14 @@ const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const JSON_FORMAT = FORMAT.replace("{KINDS}", ALL_KINDS.join(", ")).replace("{POSES}", POSES.join(", ")).replace("{MOVES}", CAMERA_MOVES.join(", "));
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
+// JSON or form-encoded (OAuth token requests are form-encoded).
+async function readAny(req, limit = 1024 * 1024) {
+  let raw = "";
+  for await (const chunk of req) { raw += chunk; if (raw.length > limit) throw fail(413, "Request too large"); }
+  if (!raw) return {};
+  if (/application\/x-www-form-urlencoded/i.test(req.headers["content-type"] || "")) return Object.fromEntries(new URLSearchParams(raw));
+  try { return JSON.parse(raw); } catch { return Object.fromEntries(new URLSearchParams(raw)); }
+}
 async function readBody(req, limit = 8 * 1024 * 1024) {
   let body = "";
   for await (const chunk of req) {
@@ -147,16 +159,50 @@ function bridgeSend(cmd, args) {
   });
 }
 setInterval(() => { for (const c of bridge.clients) c.write(": keep-alive\n\n"); }, 20000).unref();
+async function bridgeCall(cmd, args) {
+  const r = await bridgeSend(cmd, args);
+  if (!r.ok) throw new Error(r.error || "The app reported an error.");
+  return r.result;
+}
+
+// ---------- remote MCP (ChatGPT developer mode and other web AI apps) ----------
+const remote = createRemote({ notifyApp: (msg) => { for (const c of bridge.clients) c.write(`data: ${JSON.stringify(msg)}\n\n`); } });
+async function handleMcp(req, res) {
+  const auth = remote.authorize(req);
+  if (!auth.ok) {
+    res.writeHead(401, { "content-type": "application/json", "www-authenticate": remote.challenge(req), "access-control-allow-origin": "*", "access-control-expose-headers": "www-authenticate" });
+    return res.end(JSON.stringify({ error: "unauthorized", error_description: "Log in to World Builder first (OAuth)." }));
+  }
+  if (req.method !== "POST") { res.writeHead(405, { allow: "POST", "access-control-allow-origin": "*" }); return res.end(); }
+  const body = await readBody(req, 16 * 1024 * 1024);
+  const mcp = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS });
+  registerTools(mcp, bridgeCall);
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  res.on("close", () => { transport.close().catch(() => {}); mcp.close().catch(() => {}); });
+  res.setHeader("access-control-allow-origin", "*");
+  await mcp.connect(transport);
+  await transport.handleRequest(req, res, body);
+  if (!auth.local) console.log(`[mcp] ${auth.client}: ${Array.isArray(body) ? body.map((m) => m.method).join(",") : body?.method}${body?.params?.name ? " " + body.params.name : ""}`);
+}
 
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json" };
 const send = (res, status, data) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(data)); };
 
 const server = http.createServer(async (req, res) => {
   try {
-    const url = (req.url || "/").split("?")[0];
+    const full = new URL(req.url || "/", "http://localhost");
+    const url = full.pathname;
+    // Through a tunnel only the MCP endpoint and its login are reachable; the editor and its APIs stay on this computer.
+    if (!remote.isLocal(req) && !remote.PUBLIC(url)) return send(res, 403, { error: "World Builder only shares its MCP endpoint over the network." });
+    if (await remote.handle(req, res, full, () => readAny(req))) return;
+    if (url === "/mcp") return await handleMcp(req, res);
     if (req.method === "GET" && url === "/api/status") {
-      return send(res, 200, { agent: hasKey, models: hasKey ? MODELS : ["offline-demo"], default_model: hasKey ? DEFAULT_MODEL : "offline-demo", kinds: KINDS, bridge: true, custom_engine: true });
+      return send(res, 200, { agent: hasKey, models: hasKey ? MODELS : ["offline-demo"], default_model: hasKey ? DEFAULT_MODEL : "offline-demo", kinds: KINDS, bridge: true, custom_engine: true, remote_mcp: true });
     }
+    if (url === "/api/remote/status" && req.method === "GET") return send(res, 200, remote.status());
+    if (url === "/api/remote/approve" && req.method === "POST") { const b = await readBody(req, 4096); return send(res, 200, { ok: remote.approve(String(b.req || ""), Boolean(b.allow)) }); }
+    if (url === "/api/remote/revoke" && req.method === "POST") { remote.revokeAll(); return send(res, 200, remote.status()); }
+    if (url === "/api/remote/new-code" && req.method === "POST") { remote.rotatePairing(); return send(res, 200, remote.status()); }
     if (req.method === "POST" && url === "/api/build") {
       const { prompt, current, image, model, detail, engine } = await readBody(req);
       if (!prompt || typeof prompt !== "string") throw fail(400, "prompt required");
@@ -227,4 +273,5 @@ server.listen(PORT, () => {
   console.log(`World Builder → http://localhost:${PORT}`);
   console.log(hasKey ? `Agent: ${DEFAULT_MODEL} (effort ${EFFORT})` : "No ANTHROPIC_API_KEY — offline demo, or pick a local model in ⚙ AI & MCP.");
   console.log(`MCP: add "npm run mcp" (node mcp-server.mjs) to your MCP client; it drives the open browser tab through this server.`);
+  console.log(`ChatGPT / web AI apps: run "npm run tunnel" and add <tunnel URL>/mcp as a connector with OAuth (details in ⚙ AI & MCP).`);
 });

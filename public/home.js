@@ -104,6 +104,7 @@ export function initHome(app) {
           app.toggleField("Hover to select (H)", () => ui.hoverSelect, (v) => { ui.hoverSelect = v; app.saveUI(); }),
           h("div", { className: "btns" }, h("button", { onclick: () => { resetTips(); app.notify({ title: "Tips reset", body: "You'll see each tip again.", ms: 2500 }); } }, "Show all tips again"))),
         mcpSection(env),
+        chatgptSection(env),
         h("div", { className: "btns", style: "justify-content:flex-end" }, h("button", { onclick: app.closeModal }, "Cancel"), h("button", { className: "primary", onclick: () => {
           ui.engine = { ...eng }; app.saveUI(); app.applyAgent(); app.closeModal();
           app.notify({ title: "AI engine updated", body: app.agent.note || (app.agent.mode === "sample" ? "Claude in claude.ai." : "Claude API."), ms: 3000 });
@@ -134,7 +135,33 @@ export function initHome(app) {
         h("li", {}, "Start the app: ", h("code", {}, "npm start"), " and keep http://localhost:5173 open."),
         h("li", {}, "Claude Code: ", h("code", {}, "claude mcp add world-builder -- node /path/to/world-builder/mcp-server.mjs"), " ", copy("claude mcp add world-builder -- node /path/to/world-builder/mcp-server.mjs")),
         h("li", {}, "Claude Desktop / Cursor / other clients: add this to the MCP config ", copy(snippet), h("pre", {}, snippet))),
-      h("div", { className: "note" }, "Tools: plan_board · storyboard · get_scene · set_scene · build_world · add_object · add_character · add_crowd · add_light · add_camera · update_item · remove_item · animate_character · set_lock · list_shots · render_shot · render_board."));
+      h("div", { className: "note" }, "Tools: plan_board · set_board_plan · storyboard · world_format · board_plan_format · get_scene · set_scene · build_world · add_object · add_character · add_crowd · add_light · add_camera · update_item · remove_item · animate_character · set_lock · list_shots · render_shot · render_board."));
+  }
+
+  // ChatGPT (developer mode) and other web AI apps: remote MCP over a tunnel, with a one-click login.
+  function chatgptSection(env) {
+    const head = [h("div", { className: "sub" }, "ChatGPT & web AI apps (remote MCP)"),
+      h("p", { className: "note" }, "ChatGPT (developer mode) and other web AI apps can drive World Builder through a tunnel, with a one-click login. They can plan boards, build scenes and render shots, and ChatGPT can turn rendered frames into images in the same chat.")];
+    if (env.host !== "server") return h("section", {}, ...head, h("div", { className: "callout" }, "This works with the local app (npm start), not with this claude.ai page."));
+    const post = (u) => fetch(u, { method: "POST" }).then((r) => r.json());
+    const copyBtn = (t) => h("button", { className: "link", onclick: async (e) => { try { await navigator.clipboard.writeText(t); e.target.textContent = "Copied"; } catch { e.target.textContent = "Select and copy"; } } }, "Copy");
+    const box = h("div", { className: "remoteBox" }, h("span", { className: "note" }, "checking…"));
+    const draw = (st) => {
+      const url = st.public_url || "https://YOUR-TUNNEL-ADDRESS/mcp";
+      const active = st.clients.filter((c) => c.active);
+      box.replaceChildren(
+        h("div", { className: active.length ? "remoteOk" : "note" }, active.length ? `✅ Connected: ${[...new Set(active.map((c) => c.name))].join(", ")}${st.last_call ? ` · last call ${ago(st.last_call)}` : ""} · ${st.calls} calls this session` : "Not connected yet."),
+        h("ol", { className: "steps" },
+          h("li", {}, "Keep this tab open, then start a tunnel in a second terminal: ", h("code", {}, "npm run tunnel"), " (Cloudflare, no account) or ", h("code", {}, "ngrok http 5173"), ". It prints an https address."),
+          h("li", {}, "Connector URL: ", h("code", {}, url), " ", copyBtn(url), st.public_url ? null : h("span", { className: "note" }, " (use your tunnel's address; it shows up here once the tunnel is used)")),
+          h("li", {}, "In ChatGPT: Settings → Apps & Connectors → Advanced → turn on Developer mode → Create → paste the URL → Authentication: OAuth → Create."),
+          h("li", {}, "A login page opens. Click Allow here in World Builder, or type this code: ", h("b", { className: "pairCode" }, st.pairing_code.replace(/(\d{3})(\d{3})/, "$1 $2")), " ", h("button", { className: "link", onclick: () => post("/api/remote/new-code").then(draw) }, "New code"))),
+        h("div", { className: "btns" }, h("button", { onclick: () => fetch("/api/remote/status").then((r) => r.json()).then(draw) }, "↻ Refresh"),
+          st.clients.length ? h("button", { className: "danger", onclick: () => post("/api/remote/revoke").then(draw) }, "Disconnect all AI apps") : null),
+        h("div", { className: "note" }, "Only the MCP endpoint and its login are reachable through the tunnel; the editor, its APIs and your keys stay on this computer. Stop the tunnel when you're done."));
+    };
+    fetch("/api/remote/status").then((r) => r.json()).then(draw).catch(() => box.replaceChildren(h("div", { className: "note" }, "Remote MCP isn't available: update and restart the local server.")));
+    return h("section", {}, ...head, box);
   }
 
   return { show, hide, settings, get open() { return Boolean(el); } };
