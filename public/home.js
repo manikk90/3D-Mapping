@@ -142,9 +142,18 @@ export function initHome(app) {
   function chatgptSection(env) {
     const head = [h("div", { className: "sub" }, "ChatGPT & web AI apps (remote MCP)"),
       h("p", { className: "note" }, "ChatGPT (developer mode) and other web AI apps can drive World Builder through a tunnel, with a one-click login. They can plan boards, build scenes and render shots, and ChatGPT can turn rendered frames into images in the same chat.")];
-    if (env.host !== "server") return h("section", {}, ...head, h("div", { className: "callout" }, "This works with the local app (npm start), not with this claude.ai page."));
     const post = (u) => fetch(u, { method: "POST" }).then((r) => r.json());
     const copyBtn = (t) => h("button", { className: "link", onclick: async (e) => { try { await navigator.clipboard.writeText(t); e.target.textContent = "Copied"; } catch { e.target.textContent = "Select and copy"; } } }, "Copy");
+    if (env.host !== "server") {
+      const setup = "git clone https://github.com/manikk90/3D-Mapping.git\ncd 3D-Mapping\nnpm install\nnpm start";
+      return h("section", {}, ...head,
+        h("div", { className: "callout" }, "🔐 The ChatGPT login lives in the local app, not on this claude.ai page. ChatGPT connects to World Builder over the internet, so it needs a small server running on your computer, and this page has none."),
+        h("ol", { className: "steps" },
+          h("li", {}, "Get and start the local app ", copyBtn(setup), h("pre", {}, setup)),
+          h("li", {}, "In a second terminal: ", h("code", {}, "npm run tunnel"), " ", copyBtn("npm run tunnel"), " (prints an https address)"),
+          h("li", {}, "Open http://localhost:5173 → ⚙ AI & MCP → “ChatGPT & web AI apps”: it shows your connector URL, a login code and the connection status."),
+          h("li", {}, "In ChatGPT: Settings → Apps & Connectors → Advanced → Developer mode → Create → paste the URL, Authentication: OAuth. Then click Allow in World Builder.")));
+    }
     const box = h("div", { className: "remoteBox" }, h("span", { className: "note" }, "checking…"));
     const draw = (st) => {
       const url = st.public_url || "https://YOUR-TUNNEL-ADDRESS/mcp";
