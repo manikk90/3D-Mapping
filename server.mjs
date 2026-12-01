@@ -1,0 +1,198 @@
+import http from "node:http";
+import { readFile } from "node:fs/promises";
+import { extname, join, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
+import Anthropic from "@anthropic-ai/sdk";
+import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+import { WorldSchema, KINDS, normalizeWorld } from "./schema.mjs";
+import { offlineWorld } from "./public/offline.js";
+import { SYSTEM, FORMAT } from "./public/prompt.js";
+import { PROMPT_RULES } from "./public/agent-prompts.js";
+import { KINDS as ALL_KINDS, POSES, CAMERA_MOVES } from "./public/catalog.js";
+
+const PORT = Number(process.env.PORT || 5173);
+const MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
+const DEFAULT_MODEL = process.env.MODEL || "claude-opus-5-5";
+const EFFORT = process.env.EFFORT || "medium";
+const PUBLIC = join(fileURLToPath(new URL(".", import.meta.url)), "public");
+const hasKey = Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
+const client = hasKey ? new Anthropic() : null;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const JSON_FORMAT = FORMAT.replace("{KINDS}", ALL_KINDS.join(", ")).replace("{POSES}", POSES.join(", ")).replace("{MOVES}", CAMERA_MOVES.join(", "));
+
+const fail = (status, message) => Object.assign(new Error(message), { status });
+async function readBody(req, limit = 8 * 1024 * 1024) {
+  let body = "";
+  for await (const chunk of req) {
+    body += chunk;
+    if (body.length > limit) throw fail(413, "Request too large");
+  }
+  return body ? JSON.parse(body) : {};
+}
+function taskText({ prompt, current, image, detail }) {
+  const d = detail === "detailed" ? "detailed" : "quick";
+  const mode = `BUILD MODE: ${d} (set environment.detail to "${d}").`;
+  return current
+    ? `${mode}\nCURRENT WORLD JSON:\n${JSON.stringify(current)}\n\nCHANGE REQUEST: ${prompt}`
+    : `${mode}\nBUILD A NEW WORLD: ${prompt}${image ? "\n(Use the attached image as the reference/location plate.)" : ""}`;
+}
+function parseImage(image) {
+  const m = /^data:(image\/(?:png|jpeg|webp|gif));base64,(.+)$/.exec(image);
+  if (!m) throw fail(400, "Unsupported image format");
+  if (m[2].length * 0.75 > MAX_IMAGE_BYTES) throw fail(400, "Image too large (max 5 MB)");
+  return { mediaType: m[1], data: m[2] };
+}
+
+// ---------- Claude (official SDK, structured outputs) ----------
+async function buildWithClaude({ prompt, current, image, model, detail }) {
+  const content = [];
+  if (image) {
+    const { mediaType, data } = parseImage(image);
+    content.push({ type: "image", source: { type: "base64", media_type: mediaType, data } });
+  }
+  content.push({ type: "text", text: taskText({ prompt, current, image, detail }) });
+  const stream = client.beta.messages.stream({
+    model,
+    max_tokens: 64000,
+    betas: ["server-side-fallback-2026-07-01"],
+    fallbacks: "default",
+    output_config: { effort: detail === "detailed" ? "high" : EFFORT, format: zodOutputFormat(WorldSchema) },
+    system: SYSTEM,
+    messages: [{ role: "user", content }],
+  });
+  const msg = await stream.finalMessage();
+  if (msg.stop_reason === "refusal") throw new Error("The model declined this request.");
+  if (msg.stop_reason === "max_tokens") throw new Error("World too large — output was cut off. Try a smaller scene.");
+  const text = msg.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+  const parsed = WorldSchema.safeParse(JSON.parse(text));
+  if (!parsed.success) throw new Error("Model returned an invalid world: " + parsed.error.message.slice(0, 300));
+  return parsed.data;
+}
+
+// ---------- any other model: an OpenAI-compatible chat endpoint (Ollama, LM Studio, vLLM, ...) ----------
+function checkEngine(engine) {
+  if (!engine?.base_url || !/^https?:\/\//.test(engine.base_url)) throw fail(400, "Set the model endpoint URL in ⚙ AI & MCP (for example http://localhost:11434/v1).");
+  if (!engine.model) throw fail(400, "Set the model name in ⚙ AI & MCP.");
+}
+async function customChat(engine, messages, { json = false } = {}) {
+  checkEngine(engine);
+  const res = await fetch(engine.base_url.replace(/\/$/, "") + "/chat/completions", {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(engine.api_key ? { authorization: `Bearer ${engine.api_key}` } : {}) },
+    body: JSON.stringify({ model: engine.model, messages, temperature: 0.3, ...(json ? { response_format: { type: "json_object" } } : {}) }),
+  }).catch((e) => { throw fail(502, `Couldn't reach ${engine.base_url}: ${e.message}`); });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw fail(502, `Model endpoint error ${res.status}: ${JSON.stringify(data).slice(0, 200)}`);
+  return data.choices?.[0]?.message?.content || "";
+}
+function looseJson(text) {
+  try { return JSON.parse(text); } catch {}
+  const fence = /```(?:json)?\s*([\s\S]*?)```/.exec(text);
+  if (fence) try { return JSON.parse(fence[1]); } catch {}
+  const a = text.indexOf("{"), b = text.lastIndexOf("}");
+  if (a >= 0 && b > a) return JSON.parse(text.slice(a, b + 1));
+  throw new Error("The model's reply wasn't valid JSON.");
+}
+async function buildWithCustom({ prompt, current, image, detail, engine }) {
+  const user = [{ type: "text", text: taskText({ prompt, current, image, detail }) }];
+  if (image) user.unshift({ type: "image_url", image_url: { url: image } });
+  const text = await customChat(engine, [
+    { role: "system", content: `${SYSTEM}\n\n${JSON_FORMAT}` },
+    { role: "user", content: image ? user : user[0].text },
+  ], { json: true });
+  return looseJson(text);
+}
+
+async function buildWorld(opts) {
+  if (opts.engine?.type === "custom") return buildWithCustom(opts);
+  if (!client) return offlineWorld(opts.prompt, { current: opts.current, hasImage: Boolean(opts.image), detail: opts.detail });
+  return buildWithClaude(opts);
+}
+
+// ---------- MCP bridge: the MCP server forwards tool calls to the open browser tab ----------
+const bridge = { clients: new Set(), pending: new Map(), seq: 0, calls: 0 };
+function bridgeSend(cmd, args) {
+  const target = [...bridge.clients].at(-1);
+  if (!target) throw fail(503, `World Builder isn't open. Start it (npm start) and open http://localhost:${PORT} in a browser.`);
+  const id = ++bridge.seq;
+  bridge.calls++;
+  target.write(`data: ${JSON.stringify({ id, cmd, args })}\n\n`);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { bridge.pending.delete(id); reject(fail(504, "The app didn't answer in time.")); }, 120000);
+    bridge.pending.set(id, { resolve, reject, timer });
+  });
+}
+setInterval(() => { for (const c of bridge.clients) c.write(": keep-alive\n\n"); }, 20000).unref();
+
+const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json" };
+const send = (res, status, data) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(data)); };
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = (req.url || "/").split("?")[0];
+    if (req.method === "GET" && url === "/api/status") {
+      return send(res, 200, { agent: hasKey, models: hasKey ? MODELS : ["offline-demo"], default_model: hasKey ? DEFAULT_MODEL : "offline-demo", kinds: KINDS, bridge: true, custom_engine: true });
+    }
+    if (req.method === "POST" && url === "/api/build") {
+      const { prompt, current, image, model, detail, engine } = await readBody(req);
+      if (!prompt || typeof prompt !== "string") throw fail(400, "prompt required");
+      const chosen = MODELS.includes(model) ? model : DEFAULT_MODEL;
+      const t0 = Date.now();
+      const world = normalizeWorld(await buildWorld({ prompt, current: current || null, image: image || null, model: chosen, detail, engine }));
+      const who = engine?.type === "custom" ? `custom:${engine.model}` : hasKey ? chosen : "offline";
+      console.log(`[build] ${((Date.now() - t0) / 1000).toFixed(1)}s ${who} ${detail || "quick"} objs=${world.objects.length} chars=${world.characters.length} cams=${world.cameras.length}${image ? " +image" : ""}  "${prompt.slice(0, 60)}"`);
+      return send(res, 200, world);
+    }
+    if (req.method === "POST" && url === "/api/prompt") {
+      const { shot, engine } = await readBody(req, 1024 * 1024);
+      const ask = `${PROMPT_RULES}\n\nSHOT JSON:\n${JSON.stringify(shot)}`;
+      if (engine?.type === "custom") return send(res, 200, { text: (await customChat(engine, [{ role: "user", content: ask }])).trim() });
+      if (!client) throw fail(400, "No API key on the server");
+      const msg = await client.messages.create({ model: DEFAULT_MODEL, max_tokens: 4000, output_config: { effort: "low" }, messages: [{ role: "user", content: ask }] });
+      if (msg.stop_reason === "refusal") throw new Error("The model declined to write this prompt.");
+      return send(res, 200, { text: msg.content.filter((b) => b.type === "text").map((b) => b.text).join("").trim() });
+    }
+    if (req.method === "POST" && url === "/api/engine-test") {
+      const { engine } = await readBody(req, 64 * 1024);
+      const text = await customChat(engine, [{ role: "user", content: "Reply with the single word: ready" }]);
+      return send(res, 200, { ok: true, reply: text.slice(0, 80) });
+    }
+    // --- MCP bridge ---
+    if (req.method === "GET" && url === "/api/bridge/events") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+      res.write(": connected\n\n");
+      bridge.clients.add(res);
+      req.on("close", () => bridge.clients.delete(res));
+      return;
+    }
+    if (req.method === "GET" && url === "/api/bridge/status") return send(res, 200, { browsers: bridge.clients.size, calls: bridge.calls });
+    if (req.method === "POST" && url === "/api/bridge/command") {
+      const { cmd, args } = await readBody(req, 16 * 1024 * 1024);
+      if (typeof cmd !== "string") throw fail(400, "cmd required");
+      return send(res, 200, await bridgeSend(cmd, args || {}));
+    }
+    if (req.method === "POST" && url === "/api/bridge/result") {
+      const { id, ok, result, error } = await readBody(req, 40 * 1024 * 1024);
+      const p = bridge.pending.get(id);
+      if (p) { clearTimeout(p.timer); bridge.pending.delete(id); p.resolve(ok ? { ok: true, result } : { ok: false, error }); }
+      return send(res, 200, { ok: true });
+    }
+    // --- static files ---
+    const path = normalize(decodeURIComponent(url)).replace(/^(\.\.[/\\])+/, "");
+    const file = join(PUBLIC, path === "/" ? "index.html" : path);
+    if (!file.startsWith(PUBLIC)) throw fail(403, "forbidden");
+    const data = await readFile(file);
+    res.writeHead(200, { "content-type": MIME[extname(file)] || "application/octet-stream" });
+    res.end(data);
+  } catch (err) {
+    const status = err.status || (err.code === "ENOENT" ? 404 : err instanceof Anthropic.APIError ? err.status || 502 : 500);
+    console.error("[error]", err.message);
+    if (!res.headersSent) send(res, status, { error: err.message });
+  }
+});
+
+server.listen(PORT, () => {
+  console.log(`World Builder → http://localhost:${PORT}`);
+  console.log(hasKey ? `Agent: ${DEFAULT_MODEL} (effort ${EFFORT})` : "No ANTHROPIC_API_KEY — offline demo, or pick a local model in ⚙ AI & MCP.");
+  console.log(`MCP: add "npm run mcp" (node mcp-server.mjs) to your MCP client; it drives the open browser tab through this server.`);
+});

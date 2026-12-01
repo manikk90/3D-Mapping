@@ -1,0 +1,42 @@
+// Small glass notifications. Tips explain a mode / tool the first time you meet it.
+const KEY = "world-builder:tips-off";
+let off = new Set();
+try { off = new Set(JSON.parse(localStorage.getItem(KEY) || "[]")); } catch {}
+let enabled = true;
+export function setTipsEnabled(v) { enabled = v; }
+export function resetTips() { off = new Set(); try { localStorage.removeItem(KEY); } catch {} }
+
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+export function notify({ title, body = "", keys = [], tip = null, ms = 6000, kind = "info" }) {
+  if (tip && (!enabled || off.has(tip))) return;
+  const host = document.getElementById("toasts");
+  if (!host) return;
+  // one toast per tip / title at a time
+  for (const t of host.children) if (t.dataset.id === (tip || title)) t.remove();
+  const t = el("div", `toast glass ${kind}`);
+  t.dataset.id = tip || title;
+  t.setAttribute("role", "status");
+  t.append(el("b", null, title));
+  if (body) t.append(el("p", null, body));
+  if (keys.length) {
+    const row = el("div", "toastKeys");
+    for (const [k, label] of keys) { const s = el("span"); s.append(el("kbd", null, k), document.createTextNode(" " + label)); row.append(s); }
+    t.append(row);
+  }
+  const actions = el("div", "toastActions");
+  if (tip) {
+    const never = el("button", "link", "Don't show again");
+    never.onclick = () => { off.add(tip); try { localStorage.setItem(KEY, JSON.stringify([...off])); } catch {} ; t.remove(); };
+    actions.append(never);
+  }
+  const close = el("button", "link", "Close");
+  close.onclick = () => t.remove();
+  actions.append(close);
+  t.append(actions);
+  host.append(t);
+  while (host.children.length > 3) host.firstChild.remove();
+  let timer = setTimeout(() => t.remove(), ms);
+  t.onmouseenter = () => clearTimeout(timer);
+  t.onmouseleave = () => { timer = setTimeout(() => t.remove(), 2500); };
+}
