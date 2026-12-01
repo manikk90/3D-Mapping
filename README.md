@@ -20,13 +20,51 @@ Optional env: `MODEL` (default `claude-opus-5-5`; Sonnet 5.5 and Haiku 5.5 can a
 
 ## Main menu: three modes
 
-The 🏠 menu (`Alt+M`) shows the three modes, your recent projects (auto-saved in the browser with thumbnails; duplicate or delete them) and templates. Every mode and tool shows a short tip the first time you open it (turn tips off in ⚙).
+The 🏠 menu (`Alt+M`) shows the three modes, your recent projects (auto-saved in the browser with thumbnails; duplicate them or move them to the 🗑 Trash), templates, and ⬇ Backup. Every mode and tool shows a short tip the first time you open it (turn tips off in ⚙).
 
 | Mode | Use it for |
 |---|---|
-| ⚡ **Quick Board** (`Alt+1`) | Type a scene or attach a photo, tick the angles (wide master, two-shot, OTS A/B, close-ups, high/low angle, top down, profile, from behind, or an 8-angle turnaround) and press **Generate board**. You get the whole angle board in one go. Re-roll or remove single frames, open a frame in the Pre-visualizer, export the board PNG or a shot pack, or **Send to Video** (cuts every 3 s). |
+| ⚡ **Quick Board** (`Alt+1`) | Plan a whole storyboard in one go, from a story or from the current scene (see below). Every frame is a real camera you can open in the Pre-visualizer; export an annotated storyboard PNG, a shot-list CSV, a shot pack, or **Send to Video**. |
 | 🎬 **Pre-visualizer** (`Alt+2`) | The full editor: set, characters, crowds, props, lights, cameras, part editing, shot packs. Everything except video rendering. |
 | 🎞 **Video Render** (`Alt+3`) | A timeline: give characters actions (walk to, run to, sit down, stand up, turn, face someone, talk, wave, point…), keyframe cameras (`K`), cut between cameras, play it back (`Space`) and render a WebM. |
+
+## ⚡ Quick Board
+
+Two ways in:
+
+- **✍️ Story / prompt / images.** Paste anything: a story, a script, a scene description or one line, in English or Hinglish, and add up to 5 reference images (location plates, characters, mood). A live "Quick read" shows the scenes, characters and mood it found. **✨ Plan & build board** has the AI plan the scenes (a new scene where the location or time changes, up to 4) and a shot list. It then builds each 3D set with the right characters and blocking (seated at the table, walking…), sets each scene's lighting look, places a camera for every frame and renders the board. **📝 Plan only** lets you edit the shot list before building. Frames: Auto, 4, 6, 8 or 12.
+- **🎬 Current scene.** Uses the set you have open. **✨ Smart picks** ranks ready shot lists for your scene and story: dialogue coverage, establishing, character intro, tension / interrogation, action / chase, romance, horror, comedy, single / monologue, crowd / event, product, and 8-angle turnaround. Pick subjects A and B, or press **✨ Suggest shots** to let the AI cover the scene.
+
+Every frame is a spec, shown as chips you click to change: **shot size**, **angle**, **viewpoint**, who it's on, **composition**, **lighting**, **camera move** and **lens**. Changing a chip re-frames and re-renders just that frame. Auto-framing handles the craft:
+
+- the 180° rule;
+- eyes on the upper third, with lead room in the direction they look;
+- OTS and dirty singles keep the near shoulder at the frame edge;
+- POV from the right eye height;
+- wide shots stay inside the room's walls, widening the lens if needed.
+
+The scene header sets each scene's lighting look; a frame can override it (for example a Rembrandt close-up inside a low-key scene).
+
+**🔎 Shot library** (searchable, with smart suggestions when the box is empty):
+
+| Category | Options |
+|---|---|
+| Shot size | 9 sizes: EWS, WS, FS, MWS/cowboy, MS, MCU, CU, ECU, insert |
+| Angle | 10: eye, shoulder, high, low, bird's-eye, worm's-eye, Dutch (real camera roll), hip, ground, aerial |
+| Viewpoint | 11: front, ¾, profile, ¾ back, behind, two-shot, OTS, dirty single, clean single, POV, group |
+| Composition | 12: auto, rule of thirds, centered, symmetry, negative space, short-siding, golden ratio, frame within a frame, foreground layering, leading lines, diagonal, low horizon |
+| Lighting | 25 setups: three-point, Rembrandt, loop, butterfly/Paramount, split, broad, short, rim, under light, silhouette, high key, low key/noir, chiaroscuro, window, practicals, golden hour, blue hour, moonlight, overcast, hard noon, neon, teal & orange, firelight, stage spot |
+| Camera move | 20: static, push in, dolly in/out, truck, pan, tilt, crane, arc, zoom, crash zoom, dolly zoom (Vertigo), whip pan, handheld |
+
+Search understands names, short codes and moods ("tense", "romantic", "horror"). Picking a size, angle or view adds a frame; a lighting look sets the scene; composition and moves apply to every frame of the scene. With a frame selected, the pick applies only to that frame. The same library powers the Cameras tab (**Shot builder**: compose a shot and add it, or add a whole shot list as cameras) and the Lights tab (**Lighting setups**). The terms and definitions follow standard cinematography references: StudioBinder, Videomaker, MasterClass, No Film School.
+
+## 🕘 History, Trash and backups
+
+- **Version history** (`Alt+H` or 🕘 on the top bar): versions are kept for **60 days**. Every project gets an auto-save every 10 minutes of work, a version before and after each AI build, one for each board, and any you save by name. **↺ Restore** brings a version back (undo still works), and **⧉ As copy** opens it as a new project.
+- **Trash**: deleting a project moves it to the 🗑 Trash for **30 days**, with its history, so you can restore it.
+- **⬇ Backup** downloads every project, its board, its history and the Trash as one JSON file. **⬆ Restore a backup** merges such a file back in.
+
+Everything lives in this browser (IndexedDB), so download a backup before clearing site data.
 
 ## AI engine (⚙ AI & MCP)
 
@@ -64,7 +102,7 @@ claude mcp add world-builder -- node /path/to/world-builder/mcp-server.mjs
 }
 ```
 
-Tools: `get_scene`, `set_scene`, `build_world`, `add_object`, `add_character` (with `face` to turn toward someone), `add_crowd`, `add_light`, `add_camera` (presets or explicit), `update_item`, `remove_item`, `animate_character`, `set_lock`, `list_shots` (shot type, lens, who is in frame, key light, ready prompt), `render_shot` (PNG), `render_board` (PNG). Locked items refuse edits from MCP too.
+Tools: `plan_board` (a story → planned, built and rendered storyboard), `storyboard` (the annotated board as a PNG), `get_scene`, `set_scene`, `build_world`, `add_object`, `add_character` (with `face` to turn toward someone), `add_crowd`, `add_light`, `add_camera` (presets or explicit), `update_item`, `remove_item`, `animate_character`, `set_lock`, `list_shots` (shot type, lens, who is in frame, key light, ready prompt), `render_shot` (PNG), `render_board` (PNG). Locked items refuse edits from MCP too.
 
 MCP needs the local app; the claude.ai Artifact can't run it.
 
@@ -100,14 +138,14 @@ Also: command palette (`Ctrl+K`) for every action, scattered trees/rocks that ca
 
 | Group | Default keys |
 |---|---|
-| General | `Ctrl+K` palette · `?` shortcuts · `Alt+M` menu · `Alt+1/2/3` modes · `H` hover-select · `Esc` back out |
+| General | `A` normal cursor (drops every tool, back to the 3D view) · `Ctrl+K` palette · `?` shortcuts · `Alt+M` menu · `Alt+1/2/3` modes · `Alt+H` history · `H` hover-select · `Esc` back out one step |
 | Edit | `Ctrl+Z` / `Ctrl+Shift+Z` · `Ctrl+D` duplicate · `Del` · `Ctrl+C` / `Ctrl+V` · `Ctrl+L` lock · `Ctrl+Shift+L` lock all · `Enter` edit parts |
 | Transform | `G` `Y` `U` gizmo · arrows nudge (`Shift` 1 m, `Alt` 1 cm) · `PgUp`/`PgDn` height · `[` `]` turn · `End` drop · `N` snap |
 | View | `Z` frame · `F` fly/orbit · `1` reset · `2` iso · `3` top · `4` walk |
 | Cameras / add | `V` camera from my view · `0` look through · `L` point light · `Shift+L` spot · `P` character |
 | Video | `Space` play · `K` camera key · `,` `.` step ¼ s · `Home` start |
 
-Orbit view: left-drag rotate, right-drag pan, scroll zoom, `WASD` move, `Q`/`E` down/up. Fly (`F`): click to lock the mouse, `WASD`, `Space`/`C` up/down, `Shift` fast, `Esc` release.
+Orbit view: left-drag rotate, right-drag pan, scroll zoom, arrow keys move (when nothing is selected), `Q`/`E` down/up. Fly (`F`): click to lock the mouse, `WASD`, `Space`/`C` up/down, `Shift` fast, `Esc` release. (`A` is the normal-cursor key everywhere except while flying.)
 
 ## Export
 - **GLB**: opens in Blender, Unity, Unreal, or any glTF viewer.
@@ -120,6 +158,7 @@ Orbit view: left-drag rotate, right-drag pan, scroll zoom, `WASD` move, `Q`/`E` 
 - `mcp-server.mjs`: the MCP server (stdio) that calls the bridge.
 - `public/app.js`: editor core (selection, placing, drag & drop, locks, keymap, inspector, chat, undo, projects).
 - `public/home.js` menu and ⚙ settings · `board.js` Quick Board · `video.js` + `anim.js` timeline and actions · `crowd.js` crowds.
+- `public/shotlib.js` the shot library (sizes, angles, viewpoints, composition, lighting, moves, coverage presets, smart suggestions, search) · `framing.js` auto-framing and lighting setups · `planner.js` story → scenes + shot list (AI prompt, validation, offline planner) · `libui.js` search box and pickers · `history.js` versions, Trash and backups (IndexedDB).
 - `public/world.js` + `props.js` + `parts.js`: environment, assets, part editing · `characters.js` posable mannequins with walk/run gaits.
 - `public/cameras.js` lens math, presets with the 180° rule, moves · `lights.js` · `render.js` stills/WebM/sheets · `export-pack.js` shot packs.
 - `public/agent.js`: picks the engine (claude.ai, server, custom, offline) · `offline.js` offline generator · `keymap.js`, `palette.js`, `toast.js`, `projects.js`, `bridge.js`.

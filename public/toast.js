@@ -12,10 +12,11 @@ export function notify({ title, body = "", keys = [], tip = null, ms = 6000, kin
   if (tip && (!enabled || off.has(tip))) return;
   const host = document.getElementById("toasts");
   if (!host) return;
-  // one toast per tip / title at a time
-  for (const t of host.children) if (t.dataset.id === (tip || title)) t.remove();
+  // one toast per tip / title at a time, and only one tip on screen (tips are optional reading)
+  for (const t of [...host.children]) if (t.dataset.id === (tip || title) || (tip && t.dataset.tip)) t.remove();
   const t = el("div", `toast glass ${kind}`);
   t.dataset.id = tip || title;
+  if (tip) t.dataset.tip = "1";
   t.setAttribute("role", "status");
   t.append(el("b", null, title));
   if (body) t.append(el("p", null, body));

@@ -12,7 +12,7 @@ export const KINDS = [...COMPOSITE_KINDS, ...SIZED_KINDS];
 export const CHARACTER_TYPES = ["man", "woman", "youth", "child"];
 export const POSES = ["stand", "sit", "walk", "talk", "wave", "point", "crouch", "lie"];
 export const ASPECT_KEYS = ["16:9", "2.39:1", "4:3", "1:1", "9:16"];
-export const CAMERA_MOVES = ["static", "dolly_in", "dolly_out", "orbit_left", "orbit_right", "pan_left", "pan_right", "crane_up", "crane_down"];
+export const CAMERA_MOVES = ["static", "push_in", "dolly_in", "dolly_out", "truck_left", "truck_right", "pan_left", "pan_right", "tilt_up", "tilt_down", "crane_up", "crane_down", "orbit_left", "orbit_right", "zoom_in", "zoom_out", "crash_zoom", "dolly_zoom", "whip_pan", "handheld"];
 export const CROWD_TYPES = ["standing", "walking", "seated", "conversation", "rally", "queue", "mixed"];
 export const ACTION_TYPES = ["walk_to", "run_to", "turn_to", "face", "sit_down", "stand_up", "wave", "talk", "point", "crouch", "idle"];
 export const PART_SHAPE_NAMES = ["box", "sphere", "cylinder", "cone", "torus", "wedge"];
@@ -120,6 +120,7 @@ export function sanitizeWorld(raw) {
     look_at: names.has(c.look_at) ? c.look_at : null, tx: num(c.tx), ty: num(c.ty, 1), tz: num(c.tz),
     focal_mm: clamp(num(c.focal_mm, 35), 8, 300), aspect: oneOf(c.aspect, ASPECT_KEYS, "16:9"),
     move: oneOf(c.move, CAMERA_MOVES, "static"), move_seconds: clamp(num(c.move_seconds, 4), 1, 30),
+    ...(num(c.roll) ? { roll: clamp(num(c.roll), -45, 45) } : {}),
     ...(Array.isArray(c.keys) && c.keys.length ? { keys: cleanKeys(c.keys) } : {}),
     ...(c.locked ? { locked: true } : {}),
   }));

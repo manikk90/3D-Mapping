@@ -7,7 +7,7 @@ import { CSS2DRenderer, CSS2DObject } from "three/addons/renderers/CSS2DRenderer
 import { buildWorld, buildObject, decorate } from "./world.js";
 import { buildCharacter, headPosition, CHARACTER_TYPES, POSES, PALETTE, JOINT_NAMES } from "./characters.js";
 import { applyPartEdits, storePartTransform, partEdit, setPartColor, deletePart, resetPart, duplicatePart, partName, PART_SHAPES } from "./parts.js";
-import { ASPECTS, MOVES, PRESETS, EDITOR_LAYER, poseCamera, lookTarget, buildRig, presetEntry } from "./cameras.js";
+import { ASPECTS, MOVES, PRESETS, EDITOR_LAYER, poseCamera, lookTarget, camPosition, buildRig, presetEntry } from "./cameras.js";
 import { renderShot, recordShot, shotSheet } from "./render.js";
 import { createAgent, detectHost } from "./agent.js";
 import { buildLight, threePoint, lightTarget } from "./lights.js";
@@ -25,6 +25,12 @@ import { initBoard } from "./board.js";
 import { initHome } from "./home.js";
 import { initBridge } from "./bridge.js";
 import { sanitizeWorld } from "./catalog.js";
+import { LIB, CATS, COVERAGE, entry as libEntry, label as libLabel } from "./shotlib.js";
+import { frameContext, solveFrame, applyLighting, lightScope } from "./framing.js";
+import { framesFromCoverage, normalizeFrame } from "./planner.js";
+import { makeSearch, openPicker, closePicker } from "./libui.js";
+import * as hist from "./history.js";
+import { listProjects, removeProject } from "./projects.js";
 
 const $ = (s) => document.querySelector(s);
 const D2R = THREE.MathUtils.degToRad, R2D = THREE.MathUtils.radToDeg;
@@ -138,6 +144,8 @@ function commit() {
 }
 let lastThumb = 0, thumbFor = null;
 let pristine = false; // a project just made from a template and not touched yet: the next AI build reuses it
+let pendingVersion = null; // a labelled history version to write on the next save (AI builds, boards)
+function queueVersion(kind, label) { pendingVersion = { kind, label: (label || "").slice(0, 80) }; }
 function makeThumb() {
   // the editor layer (camera rigs, light helpers, gizmos, grid) stays out of project thumbnails
   try {
@@ -149,25 +157,49 @@ function makeThumb() {
     return c.toDataURL("image/jpeg", 0.7);
   } catch { return undefined; } finally { viewCam.layers.enable(EDITOR_LAYER); renderFrame(); }
 }
+let savePending = false;
 function persist() {
   clearTimeout(saveTimer);
   $("#saved").textContent = "Saving…";
-  saveTimer = setTimeout(() => {
+  savePending = true;
+  saveTimer = setTimeout(saveNow, 500);
+}
+// Before the tab closes or hides: write pending edits right away.
+function flushSaves() {
+  if (commitTimer) { clearTimeout(commitTimer); commitTimer = 0; commit(); }
+  if (savePending) { clearTimeout(saveTimer); saveNow(); }
+  board?.save(ui.project, { now: true });
+}
+addEventListener("pagehide", flushSaves);
+addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushSaves(); });
+function saveNow() {
+  savePending = false;
+  {
+    if (pristine) { $("#saved").textContent = ""; return; } // untouched template: saved on the first change
     if (!world.title) { $("#saved").textContent = ""; return; }
     try {
       if (!ui.project) { ui.project = newId(); saveUI(); }
       const meta = { mode: ui.mode === "home" ? "previs" : ui.mode };
       if (Date.now() - lastThumb > 15000 || thumbFor !== ui.project) { meta.thumb = makeThumb(); lastThumb = Date.now(); thumbFor = ui.project; }
       saveProject(ui.project, world, meta);
+      board?.save(ui.project);
       $("#saved").textContent = "✓ Saved";
+      const v = pendingVersion || { kind: "auto" };
+      pendingVersion = null;
+      hist.recordVersion(ui.project, { world, board: board?.snapshot(), thumb: meta.thumb || listProjects().find((p) => p.id === ui.project)?.thumb || null, ...v }).catch(() => {});
     } catch {
       $("#saved").textContent = "Not saved (storage full)";
       notify({ title: "Couldn't save", body: "Browser storage is full. Delete old projects from the main menu, or export the world JSON.", kind: "err" });
     }
-  }, 500);
+  }
 }
 function restore(snap) {
+  const keep = selected ? { list: selected.list, name: selected.entry.name, index: world[selected.list]?.indexOf(selected.entry) } : null;
   setWorld(JSON.parse(snap), { keepCamera: true, resetHistory: false });
+  if (keep) {
+    const again = items.find((i) => i.list === keep.list && (keep.name ? i.entry.name === keep.name : world[keep.list].indexOf(i.entry) === keep.index));
+    if (again && !isLocked(again)) select(again);
+  }
   lastSnap = snap;
   persist();
   refreshChrome();
@@ -185,6 +217,7 @@ $("#redoBtn").onclick = redo;
 // ---------- building ----------
 
 function setWorld(w, { keepCamera = false, resetHistory = true } = {}) {
+  if (placing) { placing = null; orbit.mouseButtons.LEFT = savedLeft; $("#placeBanner").hidden = true; showTip(""); } // the item being placed belongs to the old world
   exitShotView();
   select(null, false);
   world = sanitizeWorld(w);
@@ -328,8 +361,10 @@ function removeItem(it, { force = false } = {}) {
 function duplicate(it) {
   if (!it) return;
   const e = structuredClone(it.entry);
-  e.x += 1;
-  if (it.list === "characters") e.name = uniqueName(it.entry.type[0].toUpperCase() + it.entry.type.slice(1), "characters");
+  delete e.locked;
+  if (it.list === "crowds") { e.cx = round((e.cx || 0) + Math.max(1.5, (e.radius || 3) * 0.5)); e.seed = Math.floor(Math.random() * 1e6); e.name = uniqueName((e.name || "Crowd").replace(/_\d+$/, ""), "crowds"); }
+  else e.x = (e.x || 0) + 1;
+  if (it.list === "characters") { e.name = uniqueName(it.entry.type[0].toUpperCase() + it.entry.type.slice(1), "characters"); delete e.actions; }
   if (RIG_LISTS.includes(it.list)) e.name = uniqueName(it.entry.name.replace(/_\d+$/, ""), it.list);
   addItem(it.list, e);
 }
@@ -354,6 +389,10 @@ const LOCK_LABELS = { world: "World & set", props: "Props", characters: "Charact
 function lockedNote(it) { notify({ title: "🔒 Locked", body: `${itemLabel(it)} is locked${it.entry.locked ? "" : ` (all ${LOCK_LABELS[groupOf(it)].toLowerCase()})`}. Unlock it with 🔒 in the top bar or Ctrl+L.`, ms: 3500 }); }
 function toggleItemLock(it) {
   if (!it) return;
+  if (!it.entry.locked && world.locks[groupOf(it)]) {
+    notify({ title: "🔒 The whole group is locked", body: `Unlock “${groupOf(it)}” from the 🔒 menu (or Ctrl+Shift+L) to edit ${itemLabel(it)}.`, ms: 3500 });
+    return;
+  }
   const lockedNow = !it.entry.locked;
   if (lockedNow) it.entry.locked = true; else delete it.entry.locked;
   if (!lockedNow && world.locks[groupOf(it)]) { world.locks[groupOf(it)] = false; }
@@ -395,13 +434,14 @@ function enforceLocks(prev, next) {
 }
 
 // ---------- selection & gizmo ----------
-function select(it, refresh = true) {
+function select(it, refresh = true, { hover = false } = {}) {
   const prev = selected;
   if (partMode && it !== partMode) exitPartMode(false);
   scatterSel = null;
   selected = it;
   $("#panelBtn").classList.toggle("has-sel", Boolean(it));
-  if (it && matchMedia("(max-width: 1180px) and (min-width: 761px)").matches) document.body.classList.add("insp-open");
+  // tablets: a click opens the inspector drawer; hover-selection doesn't (it would cover the stage while you just move the mouse)
+  if (it && !hover && matchMedia("(max-width: 1180px) and (min-width: 761px)").matches) document.body.classList.add("insp-open");
   if (prev?.list === "characters" && prev.obj) prev.obj.userData.label.element.classList.remove("sel");
   if (it?.list === "characters") it.obj.userData.label.element.classList.add("sel");
   if (it?.list === "cameras") previewItem = it;
@@ -581,7 +621,7 @@ function setHover(it, e, label) {
     clearTimeout(hoverTimer);
     // hover-to-select after a short dwell, so sweeping across the scene doesn't steal the selection
     if (it && ui.hoverSelect && !partMode && it !== selected) hoverTimer = setTimeout(() => {
-      if (hoverItem === it && !drag && !tc.dragging && !tc.axis && !placing && mode === "orbit" && !shotView && items.includes(it)) select(it);
+      if (hoverItem === it && !drag && !tc.dragging && !tc.axis && !placing && mode === "orbit" && !shotView && items.includes(it)) select(it, true, { hover: true });
     }, 350);
   }
   const box = partMode ? label?.obj : it && it !== selected && !RIG_LISTS.includes(it.list) ? it.obj : null;
@@ -792,7 +832,7 @@ $("#placeCancel").onclick = cancelPlacing;
 
 // ---------- quick edits (keyboard) ----------
 let commitTimer = 0;
-const commitSoon = () => { clearTimeout(commitTimer); commitTimer = setTimeout(commit, 300); };
+const commitSoon = () => { clearTimeout(commitTimer); commitTimer = setTimeout(() => { commitTimer = 0; commit(); }, 300); };
 function turnItem(it, deg) {
   const e = it.entry;
   if (it !== placing?.it && isLocked(it)) return lockedNote(it);
@@ -969,9 +1009,28 @@ function makeAllScatterEditable() {
 const keys = new Set();
 const typing = () => ["TEXTAREA", "INPUT", "SELECT"].includes(document.activeElement?.tagName);
 // Every shortcut is an action (rebindable in ⌨ Shortcuts); "when" keeps keys relevant to what you're doing.
-const ctxNow = () => ({ sel: Boolean(selected), part: Boolean(partMode), selPart: Boolean(selPart), placing: Boolean(placing), shot: Boolean(shotView), video: ui.mode === "video", board: ui.mode === "board" });
+const ctxNow = () => ({ sel: Boolean(selected), part: Boolean(partMode), selPart: Boolean(selPart), placing: Boolean(placing), shot: Boolean(shotView), video: ui.mode === "video", board: ui.mode === "board", flying: mode === "fly" && fly.isLocked });
+// A: drop every tool and go back to the plain cursor and the 3D view.
+function normalCursor() {
+  closePicker();
+  if ($("#modal").classList.contains("show")) closeModal();
+  if (document.getElementById("lockMenu")) closeLockMenu();
+  if (placing) cancelPlacing();
+  video?.cancelPick();
+  if (shotView) exitShotView();
+  if (partMode) exitPartMode();
+  if (mode === "fly") setMode("orbit");
+  select(null);
+  tc.setMode("translate");
+  renderer.domElement.style.cursor = "";
+  document.activeElement?.blur?.();
+  if (ui.mode === "board" && board.state.showBoard && board.plan?.frames.length) { board.state.showBoard = false; board.leave(); board.refreshPanel(); }
+  refreshChrome();
+  notify({ title: "Normal cursor", body: "Tools off, back to the 3D view.", ms: 1200, tip: null });
+}
 const editable = (c) => c.sel && !c.part && !c.shot;
 function escapeChain() {
+  if (closePicker()) return;
   if ($("#modal").classList.contains("show")) return closeModal();
   if (document.getElementById("lockMenu")) return closeLockMenu();
   if (placing) return cancelPlacing();
@@ -992,6 +1051,8 @@ const ACTIONS = [
   { id: "palette", label: "Command palette", group: "General", key: "Ctrl+KeyK", run: () => openCommandPalette() },
   { id: "shortcuts", label: "Show shortcuts", group: "General", key: "Shift+Slash", run: () => openShortcuts() },
   { id: "escape", label: "Back out / deselect", group: "General", key: "Escape", run: escapeChain },
+  { id: "normal", label: "Normal cursor: drop every tool, back to the 3D view", group: "General", key: "KeyA", when: (c) => !c.flying, run: normalCursor },
+  { id: "history", label: "Version history", group: "General", key: "Alt+KeyH", run: () => openHistory() },
   { id: "home", label: "Main menu", group: "General", key: "Alt+KeyM", run: () => home.show() },
   { id: "modeBoard", label: "Quick Board mode", group: "General", key: "Alt+Digit1", run: () => setAppMode("board") },
   { id: "modePrevis", label: "Pre-visualizer mode", group: "General", key: "Alt+Digit2", run: () => setAppMode("previs") },
@@ -1047,8 +1108,15 @@ const ACTIONS = [
 let rebinding = false;
 addEventListener("keydown", (e) => {
   if (rebinding || typing() || document.getElementById("palette")) return;
-  if ($("#modal").classList.contains("show") && e.code !== "Escape") return;
+  const modalOpen = $("#modal").classList.contains("show");
+  if (modalOpen && e.code !== "Escape") return;
   const a = matchKey(ACTIONS, e, ctxNow());
+  if (home?.open && !modalOpen) { // the main menu covers the editor: only mode keys, palette and Esc work
+    if (a && /^mode/.test(a.id)) { e.preventDefault(); home.hide(); a.run(e); }
+    else if (a && ["palette", "shortcuts", "history"].includes(a.id)) { e.preventDefault(); a.run(e); }
+    else if (e.code === "Escape" && world?.title) { e.preventDefault(); home.hide(); }
+    return;
+  }
   if (a) { e.preventDefault(); a.run(e); return; }
   keys.add(e.code);
   if (e.code === "Space") e.preventDefault();
@@ -1067,12 +1135,13 @@ function updateMovement(dt) {
   right.crossVectors(fwd, activeCam.up).normalize();
   move.set(0, 0, 0);
   const arrows = !selected || partMode || shotView;
-  if (keys.has("KeyW") || (arrows && keys.has("ArrowUp"))) move.add(fwd);
-  if (keys.has("KeyS") || (arrows && keys.has("ArrowDown"))) move.sub(fwd);
-  if (keys.has("KeyD") || (arrows && keys.has("ArrowRight"))) move.add(right);
-  if (keys.has("KeyA") || (arrows && keys.has("ArrowLeft"))) move.sub(right);
-  if (keys.has("Space") || keys.has("KeyE")) move.y += 1;
-  if (keys.has("KeyC") || keys.has("KeyQ")) move.y -= 1;
+  const flying = mode === "fly" && fly.isLocked; // WASD fly only while the mouse is captured; otherwise A = normal cursor
+  if ((flying && keys.has("KeyW")) || (arrows && keys.has("ArrowUp"))) move.add(fwd);
+  if ((flying && keys.has("KeyS")) || (arrows && keys.has("ArrowDown"))) move.sub(fwd);
+  if ((flying && keys.has("KeyD")) || (arrows && keys.has("ArrowRight"))) move.add(right);
+  if ((flying && keys.has("KeyA")) || (arrows && keys.has("ArrowLeft"))) move.sub(right);
+  if ((flying && keys.has("Space")) || keys.has("KeyE")) move.y += 1;
+  if ((flying && keys.has("KeyC")) || keys.has("KeyQ")) move.y -= 1;
   if (move.lengthSq() === 0) return;
   move.normalize().multiplyScalar(speed);
   activeCam.position.add(move);
@@ -1292,6 +1361,17 @@ function renderLib() {
         chars.map((c) => h("option", { value: c.entry.name, selected: c.entry.name === subject }, c.entry.name)));
       lib.append(h("div", { className: "field" }, h("label", {}, "Subject"), sel));
     }
+    const sb = shotSpec;
+    const specChip = (cat) => h("button", { className: "fchip", title: libEntry(cat, sb[cat])?.desc || "", onclick: (ev) => openPicker(h, ev.currentTarget, { cat, current: sb[cat], onPick: (v) => { sb[cat] = v; renderLib(); } }) }, `${CATS[cat].icon} ${libEntry(cat, sb[cat])?.name || sb[cat]}`);
+    lib.append(h("div", { className: "sub" }, "Shot builder"),
+      makeSearch(h, {
+        cats: ["coverage", "size", "angle", "view", "comp", "move"], placeholder: "🔎 Find a shot: close-up, low angle, OTS, dutch…",
+        onPick: (r) => { if (r.cat === "coverage") addCoverageCameras(r.id, subject); else { sb[r.cat] = r.id; renderLib(); } },
+        context: () => ({ world }), hint: () => "Pick a size, angle, view, composition or move, then add the shot. Shot lists add several cameras at once.",
+      }).el,
+      h("div", { className: "fchips specChips" }, ["size", "angle", "view", "comp", "move"].map(specChip)),
+      h("button", { className: "primary", style: "width:100%;margin:6px 0 2px", onclick: () => addSpecCamera(subject) }, `🎥 Add ${libEntry("size", sb.size)?.name.toLowerCase()}${subject ? " on " + subject : ""}`),
+      h("div", { className: "sub" }, "Quick presets"));
     lib.append(h("div", { className: "grid" }, PRESETS.map(([kind, label]) => {
       const twoNeeded = kind.startsWith("ots");
       const text = !twoNeeded ? label : chars.length >= 2 ? `OTS on ${kind === "ots_a" ? subject : other}` : label;
@@ -1314,6 +1394,10 @@ function renderLib() {
       dnd(h("button", { className: "card", onclick: () => addLight("spot") }, h("span", { className: "ico" }, "🔦"), "Spot light", h("small", { className: "note" }, "Shift+L")), () => ({ list: "lights", entry: newLightEntry("spot") })),
       h("button", { className: "card", onclick: addThreePoint }, h("span", { className: "ico" }, "🎬"), "Three-point lighting"),
       h("button", { className: "card", onclick: () => { select(null); document.body.classList.add("insp-open"); } }, h("span", { className: "ico" }, "☀"), "Sun & ambient")));
+    lib.append(h("div", { className: "sub" }, "Lighting setups"),
+      makeSearch(h, { cats: ["light"], placeholder: "🔎 Rembrandt, golden hour, noir, neon…", onPick: (r) => applyLightSetup(r.id), context: () => ({ world }), hint: () => "Portrait patterns are aimed from where you look (or the shot you're in) at the selected character." }).el,
+      h("div", { className: "grid lightGrid" }, LIB.light.map((L) => h("button", { className: "card", title: L.desc, onclick: () => applyLightSetup(L.id) },
+        h("span", { className: "ico" }, L.scope === "subject" ? "👤" : "🌗"), L.name))));
     const its = items.filter((i) => i.list === "lights");
     if (its.length) lib.append(h("div", { className: "sub" }, "In scene"), h("div", { className: "list" }, its.map((it) => row(it, it.entry.name, it.entry.color, `${it.entry.type} · ${it.entry.intensity}`))));
     lib.append(h("div", { className: "sub" }, "Tip"), h("div", { className: "note" }, "Three-point lighting aims a key, fill and rim light at the selected character from where your view is. Candles and lamps light themselves."));
@@ -1325,7 +1409,7 @@ function renderLib() {
     if (!target) { lib.append(h("div", { style: "color:var(--dim)" }, "Add a camera first (Cameras tab).")); return; }
     lib.append(h("div", { style: "color:var(--dim);margin-bottom:8px" }, "Applies to: ", h("b", { style: "color:var(--text)" }, target.entry.name)));
     lib.append(h("div", { className: "grid" }, MOVES.map((m) =>
-      h("button", { className: "card" + (target.entry.move === m ? " on" : ""), style: "height:48px", onclick: () => { target.entry.move = m; commit(); if (m !== "static") playMove(target); } }, m.replace("_", " ")))));
+      h("button", { className: "card" + (target.entry.move === m ? " on" : ""), style: "height:48px", title: libEntry("move", m)?.desc || "", onclick: () => { target.entry.move = m; commit(); if (m !== "static") playMove(target); } }, libEntry("move", m)?.name || m.replace(/_/g, " ")))));
     lib.append(sliderField("Duration", 1, 15, 0.5, () => target.entry.move_seconds, (v, done) => { target.entry.move_seconds = v; if (done) commit(); }, (v) => v + "s"));
     lib.append(h("div", { className: "btns" }, h("button", { onclick: () => playMove(target) }, "▶ Play"), h("button", { onclick: () => openRender("video", target) }, "⏺ Record video")));
   }
@@ -1407,6 +1491,56 @@ function presetFor(kind, subject) {
   if (!entry) return null;
   for (const k of ["x", "y", "z", "tx", "ty", "tz"]) entry[k] = round(entry[k]);
   return entry;
+}
+// Shot builder (Cameras tab): a spec solved into a real camera by framing.js.
+const shotSpec = { size: "ms", angle: "eye", view: "three_q", comp: "auto", move: "static" };
+function specCamera(spec, subject) {
+  const fc = frameContext(app);
+  const A = subject || fc.chars[0]?.name || null;
+  const B = fc.chars.find((c) => c.name !== A)?.name || null;
+  const name = uniqueName(`${libLabel("size", spec.size)} · ${libEntry("view", spec.view)?.name || ""}${A ? " · " + A : ""}`, "cameras");
+  const { entry, notes } = solveFrame({ ...spec, subject: A, other: B, aspect: "16:9", name }, fc);
+  return { entry, notes };
+}
+function addSpecCamera(subject) {
+  const { entry, notes } = specCamera(shotSpec, subject);
+  const it = addItem("cameras", entry);
+  if (it) { previewItem = it; refreshChrome(); }
+  if (notes.length) notify({ title: "🎥 Shot added", body: notes.join(" "), ms: 4000 });
+}
+function addCoverageCameras(id, subject) {
+  const fc = frameContext(app);
+  const A = subject || fc.chars[0]?.name || null;
+  const B = fc.chars.find((c) => c.name !== A)?.name || null;
+  const c = COVERAGE.find((x) => x.id === id);
+  if (c.need > [A, B].filter(Boolean).length) { notify({ title: `${c.icon} ${c.name} needs ${c.need} characters`, body: "Add people first (People tab).", kind: "err" }); return; }
+  let first = null;
+  for (const f of framesFromCoverage(id, { chars: [A, B].filter(Boolean) })) {
+    const fc2 = frameContext(app);
+    const name = uniqueName(`${libLabel("size", f.size)} · ${f.beat}`.slice(0, 40), "cameras");
+    const { entry } = solveFrame({ ...f, aspect: "16:9", name }, fc2);
+    world.cameras.push(entry);
+    rebuildItems();
+    first ||= items.find((i) => i.entry === world.cameras.at(-1));
+  }
+  commit();
+  if (first) { previewItem = first; refreshChrome(); }
+  renderLib();
+  notify({ title: `${c.icon} ${c.name}`, body: `Added ${c.frames.length} cameras on one side of the action line. Render a shot sheet to see them together.`, ms: 4000 });
+}
+// Lights tab: apply a lighting setup from the library (portrait patterns aim from the current view).
+function applyLightSetup(id) {
+  const L = libEntry("light", id);
+  if (!L) return;
+  const fc = frameContext(app);
+  const subj = selected?.list === "characters" ? fc.chars.find((c) => c.name === selected.entry.name) : fc.chars[0] || null;
+  const ctx = camCtx();
+  const camP = shotView ? camPosition(shotView.entry, ctx) : viewCam.position.clone();
+  const camT = shotView ? lookTarget(shotView.entry, ctx) : orbit.target.clone();
+  const notes = applyLighting(world, id, { subject: subj, camP, camT, fc }, { env: true });
+  setWorld(world, { keepCamera: true, resetHistory: false });
+  commit();
+  notify({ title: `💡 ${L.name}`, body: L.desc + (notes[0] ? " " + notes[0] : ""), ms: 3500 });
 }
 function addCameraPreset(kind, subject) {
   const entry = presetFor(kind, subject);
@@ -1504,7 +1638,9 @@ function renderInspector() {
       sliderField("Fog", 0, 1, 0.05, () => env.fog, envEdit((v) => (env.fog = v)), (v) => Math.round(v * 100) + "%"),
     ));
     const sunNow = env.sun || presetSun(env.sky), ambNow = env.ambient || presetAmbient(env.sky);
+    const worldLocked = () => { if (!world.locks.world) return false; notify({ title: "🔒 World & set is locked", body: "Unlock it from the 🔒 menu to change the sun or ambient light.", ms: 2500, tip: "world-locked-light" }); renderInspector(); return true; };
     const sunEdit = (fn) => (v, done = true) => {
+      if (worldLocked()) return;
       env.sun ||= { ...presetSun(env.sky) };
       fn(v);
       const L = envRoot.userData.sun;
@@ -1513,6 +1649,7 @@ function renderInspector() {
       if (done !== false) commit();
     };
     const ambEdit = (fn) => (v, done = true) => {
+      if (worldLocked()) return;
       env.ambient ||= { ...presetAmbient(env.sky) };
       fn(v);
       const H = envRoot.userData.hemi;
@@ -1632,7 +1769,7 @@ function renderInspector() {
     const chars = world.characters.map((c) => [c.name, c.name]);
     const camEdit = (fn) => (v, done = true) => { fn(v); refreshRigs(); if (shotView === it) enterShotView(it); if (done !== false) commit(); };
     body.append(h("section", {}, header("🎥", e.name),
-      field("Name", h("input", { type: "text", value: e.name, onchange: (ev) => camEdit((v) => (e.name = v || e.name))(ev.target.value.trim()) })),
+      field("Name", h("input", { type: "text", value: e.name, onchange: (ev) => camEdit((v) => renameCameraRefs(e.name, v, e))(ev.target.value.trim()) })),
     ));
     body.append(h("section", {}, h("h3", {}, "Transform"),
       xyzField("Position", [() => e.x, () => e.y, () => e.z], [camEdit((v) => (e.x = v)), camEdit((v) => (e.y = v)), camEdit((v) => (e.z = v))]),
@@ -1641,6 +1778,7 @@ function renderInspector() {
     body.append(h("section", {}, h("h3", {}, "Lens"),
       sliderField("Focal length", 12, 135, 1, () => e.focal_mm, camEdit((v) => (e.focal_mm = v)), (v) => v + "mm"),
       selectField("Aspect ratio", Object.keys(ASPECTS).map((a) => [a, a]), () => e.aspect, camEdit((v) => (e.aspect = v))),
+      sliderField("Dutch roll", -30, 30, 1, () => e.roll || 0, camEdit((v) => { if (v) e.roll = v; else delete e.roll; }), (v) => v + "°"),
     ));
     body.append(h("section", {}, h("h3", {}, "Look-at"),
       selectField("Target", [["", "Free point"], ...chars], () => e.look_at || "", camEdit((v) => {
@@ -1651,7 +1789,7 @@ function renderInspector() {
       !e.look_at ? h("div", { className: "btns" }, h("button", { title: "Aim at the viewport's orbit center", onclick: () => camEdit(() => { const t = orbit.target; e.tx = round(t.x); e.tz = round(t.z); e.ty = round(t.y - heightAt(t.x, t.z)); })() }, "⊕ Select from viewport")) : null,
     ));
     body.append(h("section", {}, h("h3", {}, "Move"),
-      selectField("Camera move", MOVES.map((m) => [m, m.replace("_", " ")]), () => e.move, camEdit((v) => (e.move = v))),
+      selectField("Camera move", MOVES.map((m) => [m, libEntry("move", m)?.name || m.replace(/_/g, " ")]), () => e.move, camEdit((v) => (e.move = v))),
       sliderField("Duration", 1, 15, 0.5, () => e.move_seconds, camEdit((v) => (e.move_seconds = v)), (v) => v + "s"),
     ));
   }
@@ -1748,7 +1886,14 @@ function renderCrowdInspector(body, it) {
     h("button", { onclick: () => crowdEdit(() => (e.seed = Math.floor(Math.random() * 1e6)))() }, "🎲 Shuffle"),
     h("button", { title: "Turn every person into a separate character you can pose", onclick: () => {
       const people = planCrowd(e);
-      for (const [i, p] of people.entries()) world.characters.push({ name: `${e.name}_${i + 1}`, type: p.type, x: round(p.x), z: round(p.z), rot_y: round(((p.rot % 360) + 360) % 360, 1), pose: p.pose, color: p.color, show_label: false });
+      const base = e.name.replace(/\s+/g, "_");
+      for (const [i, p] of people.entries()) {
+        const rot = round(((p.rot % 360) + 360) % 360, 1);
+        let name = `${base}_${i + 1}`;
+        if (world.characters.some((c) => c.name === name)) name = uniqueName(`${base}_${i + 1}`, "characters");
+        world.characters.push({ name, type: p.type, x: round(p.x), z: round(p.z), rot_y: rot, pose: p.pose, color: p.color, show_label: false });
+        if (p.seat) world.objects.push({ kind: "chair", x: round(p.x), y: 0, z: round(p.z), sx: 1, sy: 1, sz: 1, rot_y: rot, color: "#6d6f78", label: null });
+      }
       world.crowds.splice(world.crowds.indexOf(e), 1);
       select(null, false); rebuildItems(); commit();
       notify({ title: `${people.length} individual characters`, body: "Each person can now be selected, posed and animated on its own." });
@@ -1776,15 +1921,29 @@ function renderScatterInspector(body) {
 }
 
 function renameCharacter(it, name) {
-  if (name === it.entry.name) return;
+  const old = it.entry.name;
+  if (name === old) return;
   if (world.characters.some((c) => c !== it.entry && c.name === name)) name = uniqueName(name, "characters");
   for (const c of world.cameras) {
-    if (c.look_at === it.entry.name) c.look_at = name;
-    c.name = c.name.replace(`on ${it.entry.name}`, `on ${name}`);
+    if (c.look_at === old) c.look_at = name;
+    const renamed = c.name.replace(`on ${old}`, `on ${name}`);
+    if (renamed !== c.name) renameCameraRefs(c.name, renamed, c);
   }
+  for (const l of world.lights) if (l.look_at === old) l.look_at = name;
+  for (const c of world.characters) for (const a of c.actions || []) if (a.target === old) a.target = name;
+  board?.renameCharacter(old, name);
   it.entry.name = name;
-  rebuildItem(it);
+  rebuildItems();
   commit();
+}
+// Cameras are referenced by name from timeline cuts and Quick Board frames.
+function renameCameraRefs(old, name, entry) {
+  if (!name || name === old) return old;
+  if (world.cameras.some((c) => c !== entry && c.name === name)) name = uniqueName(name, "cameras");
+  for (const cut of world.timeline?.cuts || []) if (cut.camera === old) cut.camera = name;
+  board?.renameCamera(old, name);
+  entry.name = name;
+  return name;
 }
 
 function refreshChrome() {
@@ -1863,21 +2022,28 @@ function openCommandPalette() {
   for (const type of Object.keys(CHARACTER_TYPES)) cmds.push({ icon: "＋", label: `Add ${type}`, group: "Add character", run: () => addCharacter(type) });
   for (const [type, info] of Object.entries(CROWD_INFO)) cmds.push({ icon: info.icon, label: `Add crowd: ${info.label}`, group: "Add crowd", run: () => addCrowd(type) });
   for (const [kind, label] of PRESETS) cmds.push({ icon: "🎥", label: `Add camera: ${label}`, group: "Cameras", run: () => addCameraPreset(kind) });
+  for (const L of LIB.light) cmds.push({ icon: "💡", label: `Lighting: ${L.name}`, group: "Lighting setups", run: () => applyLightSetup(L.id) });
+  for (const c of COVERAGE) cmds.push({ icon: c.icon, label: `Shot list: ${c.name}`, group: "Cameras", run: () => addCoverageCameras(c.id) });
+  for (const z of LIB.size) cmds.push({ icon: "🎥", label: `Add shot: ${z.name}`, group: "Cameras", run: () => { shotSpec.size = z.id; addSpecCamera(); } });
   cmds.push(
     { icon: "🏠", label: "Main menu / projects", group: "General", run: () => home.show() },
     { icon: "⚙", label: "AI engine & MCP settings", group: "General", run: () => home.settings() },
     { icon: "🎬", label: "Export shot pack for AI models", group: "Export", run: () => openPackDialog() },
     { icon: "⬇", label: "Export GLB / JSON", group: "Export", run: () => $("#exportBtn").click() },
     { icon: "🎬", label: "Three-point lighting", group: "Lights", run: () => addThreePoint() },
+    { icon: "🕘", label: "Version history", group: "General", run: () => openHistory() },
+    { icon: "🗑", label: "Trash (deleted projects)", group: "General", run: () => openTrash() },
+    { icon: "⬇", label: "Download full backup", group: "General", run: () => downloadBackup() },
     { icon: "▦", label: ui.detail === "detailed" ? "Build mode: switch to Quick" : "Build mode: switch to Detailed", group: "AI", run: () => setDetail(ui.detail === "detailed" ? "quick" : "detailed") },
   );
   openPalette(cmds);
 }
 $("#paletteBtn").onclick = () => openCommandPalette();
+$("#historyBtn").onclick = () => openHistory();
 
 // ---------- app modes ----------
 const MODE_TIPS = {
-  board: { title: "⚡ Quick Board", body: "Describe a scene or drop a photo, tick the angles you want and press Generate. You get a full board of shots in one go.", keys: [["Alt+1", "this mode"], ["Ctrl+K", "commands"]] },
+  board: { title: "⚡ Quick Board", body: "Two ways in: write a story, a script or a prompt (add images if you like) and press Plan & build, or use the current scene with smart picks. Click any frame's chips to change its shot, angle, composition or light.", keys: [["Alt+1", "this mode"], ["A", "normal cursor"], ["Ctrl+K", "commands"]] },
   previs: { title: "🎬 Pre-visualizer", body: "Build the set, block characters and crowds, light it and frame every shot. Point at things to select, drag to move, drop library cards onto the scene.", keys: [["G Y U", "move · rotate · scale"], ["Ctrl+K", "commands"], ["?", "shortcuts"]] },
   video: { title: "🎞 Video", body: "Give characters actions (walk, sit, wave…), keyframe cameras, cut between shots and render a video.", keys: [["Space", "play"], ["K", "camera key"], [", .", "step"]] },
 };
@@ -1885,8 +2051,8 @@ const TAB_TIPS = {
   objects: ["Objects", "Everything in the scene. Click to select, 🔓 to lock, double-click to frame it."],
   characters: ["Characters & crowds", "Drag a person or a crowd onto the scene. Drop a person on a chair and they sit."],
   props: ["Props", "Drag any prop onto a floor or table. Scroll or [ ] turns it while placing."],
-  lights: ["Lights", "Point and spot lights you can move in 3D. Three-point lighting aims key, fill and rim at the selected character."],
-  cameras: ["Cameras", "Shot presets frame your characters; two-person presets keep the 180° rule."],
+  lights: ["Lights", "Lighting setups (Rembrandt, golden hour, noir, neon…) light the scene in one click. Point and spot lights move in 3D."],
+  cameras: ["Cameras", "Shot builder: pick a size, angle, view and composition (or search) and it frames your characters. Shot lists add full coverage at once."],
   moves: ["Camera moves", "Preset moves (dolly, orbit, pan, crane). For full control add keyframes in the timeline."],
 };
 function setAppMode(m) {
@@ -1894,6 +2060,7 @@ function setAppMode(m) {
   const prev = ui.mode;
   ui.mode = m; saveUI();
   document.body.dataset.mode = m;
+  document.body.classList.remove("insp-open");
   if (placing) cancelPlacing();
   exitPartMode(false);
   if (prev === "video" && m !== "video") video.leave();
@@ -1914,7 +2081,8 @@ $("#homeBtn").onclick = () => home.show();
 
 // ---------- render / export modal ----------
 const modal = $("#modal"), box = $("#modalBox");
-function closeModal() { modal.classList.remove("show"); }
+const modalCleanup = []; // run when the dialog closes (e.g. stop listening for a new shortcut)
+function closeModal() { modal.classList.remove("show"); modalCleanup.splice(0).forEach((f) => { try { f(); } catch {} }); }
 modal.addEventListener("click", (e) => { if (e.target === modal) closeModal(); });
 let downloadsApi; // claude.ai artifact: files go through the viewer's save prompt
 async function getDownloads() {
@@ -2060,10 +2228,143 @@ function openPackDialog(preselect = null) {
   modal.classList.add("show");
 }
 
+// ---------- 🕘 version history, trash and backups ----------
+const ago = (t) => { const s = (Date.now() - t) / 1000; return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`; };
+const dayLabel = (t) => { const d = new Date(t), today = new Date(); const y = new Date(); y.setDate(today.getDate() - 1); return d.toDateString() === today.toDateString() ? "Today" : d.toDateString() === y.toDateString() ? "Yesterday" : d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }); };
+async function openHistory() {
+  const pid = ui.project;
+  const body = h("div", { className: "full histBody" }, h("div", { className: "note" }, "Loading…"));
+  const nameIn = h("input", { type: "text", placeholder: "Name this version (optional)", style: "flex:1;min-width:140px" });
+  box.replaceChildren(h("h3", {}, "🕘 Version history", h("button", { onclick: closeModal }, "✕")),
+    h("p", { className: "note full" }, `Every project keeps versions for ${hist.KEEP_VERSIONS_DAYS} days: an auto-save every 10 minutes of work, one before and after each AI build, and any you save here. Deleted projects stay in the Trash for ${hist.KEEP_TRASH_DAYS} days.`),
+    h("div", { className: "btns full" }, nameIn, h("button", { className: "primary", disabled: !pid || !world.title, onclick: async () => {
+      persist();
+      const ok = await hist.recordVersion(pid, { world, board: board.snapshot(), thumb: makeThumb(), label: nameIn.value.trim() || "Saved version", kind: "manual" }).catch((e) => { notify({ title: "Couldn't save the version", body: e.message, kind: "err" }); return null; });
+      if (ok === false) notify({ title: "Nothing changed", body: "This version is identical to the last one.", ms: 2500 });
+      openHistory();
+    } }, "📌 Save version now")),
+    body,
+    h("div", { className: "btns full", style: "justify-content:space-between;margin-top:6px" },
+      h("button", { onclick: () => openTrash() }, "🗑 Trash"),
+      h("span", {}, h("button", { onclick: downloadBackup }, "⬇ Download full backup"), " ", h("button", { onclick: pickBackup }, "⬆ Restore a backup"))));
+  modal.classList.add("show");
+  if (!pid || !world.title) { body.replaceChildren(h("div", { className: "note" }, "This scene isn't saved as a project yet. Build or edit something first.")); return; }
+  let list;
+  try { list = await hist.listVersions(pid); } catch (e) { body.replaceChildren(h("div", { className: "callout" }, "History isn't available in this browser view: " + e.message)); return; }
+  if (!list.length) { body.replaceChildren(h("div", { className: "note" }, "No versions yet. They appear as you work.")); return; }
+  const groups = new Map();
+  for (const v of list) { const k = dayLabel(v.t); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(v); }
+  body.replaceChildren(...[...groups].map(([day, vs]) => h("div", {}, h("div", { className: "sub" }, day),
+    h("div", { className: "verList" }, vs.map((v) => h("div", { className: "verRow" },
+      v.thumb ? h("img", { src: v.thumb, alt: "" }) : h("span", { className: "verNoThumb" }, "🎬"),
+      h("div", { className: "verMeta" }, h("b", {}, v.label), h("span", { className: "note" }, `${new Date(v.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ${ago(v.t)} · kept until ${new Date(v.expires).toLocaleDateString()}`)),
+      h("div", { className: "verBtns" },
+        h("button", { onclick: () => restoreVersion(v.vid) }, "↺ Restore"),
+        h("button", { className: "link", title: "Open this version as a new project", onclick: () => copyVersion(v.vid) }, "⧉ As copy"))))))));
+}
+async function restoreVersion(vid) {
+  const v = await hist.getVersion(vid);
+  if (!v) return;
+  await hist.recordVersion(ui.project, { world, board: board.snapshot(), thumb: makeThumb(), label: "Before restoring " + v.label.slice(0, 40), kind: "restore" }).catch(() => {});
+  const before = lastSnap;
+  setWorld(v.world, { keepCamera: true, resetHistory: false });
+  board.restore(v.board);
+  if (before) undoStack.push(before);
+  lastSnap = JSON.stringify(world);
+  persist(); refreshChrome(); closeModal();
+  notify({ title: "↺ Version restored", body: `“${v.label}” from ${ago(v.t)}. Ctrl+Z (or History) brings back what you had.`, ms: 5000 });
+}
+async function copyVersion(vid) {
+  const v = await hist.getVersion(vid);
+  if (!v) return;
+  const id = newId();
+  const w = { ...v.world, title: (v.world.title || "Untitled") + " (" + dayLabel(v.t).toLowerCase() + ")" };
+  saveProject(id, w, { thumb: v.thumb, mode: ui.mode === "home" ? "previs" : ui.mode });
+  if (v.board) try { localStorage.setItem(board.keyOf(id), JSON.stringify(v.board)); } catch {}
+  closeModal();
+  app.openWorld(id, w, ui.mode === "home" ? "previs" : ui.mode);
+  notify({ title: "⧉ Opened as a copy", body: "The original project is unchanged.", ms: 3500 });
+}
+// Delete = move to the Trash for 30 days.
+async function trashProjectById(id) {
+  const w = loadProject(id);
+  const meta = listProjects().find((p) => p.id === id) || {};
+  let b = null;
+  try { b = JSON.parse(localStorage.getItem(board.keyOf(id)) || "null"); } catch {}
+  try { if (w) await hist.trashProject(id, { world: w, meta, board: b }); }
+  catch (e) { notify({ title: "Couldn't move it to the Trash", body: e.message + " The project was kept.", kind: "err" }); return false; }
+  removeProject(id); board.remove(id);
+  if (ui.project === id) { ui.project = null; board.reset(); setWorld(BLANK); pristine = true; }
+  notify({ title: "🗑 Moved to the Trash", body: `Kept for ${hist.KEEP_TRASH_DAYS} days. Restore it from 🗑 Trash on the main menu.`, ms: 4000 });
+  return true;
+}
+async function openTrash() {
+  const body = h("div", { className: "full histBody" }, h("div", { className: "note" }, "Loading…"));
+  box.replaceChildren(h("h3", {}, "🗑 Trash", h("button", { onclick: closeModal }, "✕")),
+    h("p", { className: "note full" }, `Deleted projects stay here for ${hist.KEEP_TRASH_DAYS} days, then they're removed for good together with their history.`), body);
+  modal.classList.add("show");
+  let list;
+  try { list = await hist.listTrash(); } catch (e) { body.replaceChildren(h("div", { className: "callout" }, "The Trash isn't available in this browser view: " + e.message)); return; }
+  if (!list.length) { body.replaceChildren(h("div", { className: "note" }, "The Trash is empty.")); return; }
+  body.replaceChildren(h("div", { className: "verList" }, list.map((t) => h("div", { className: "verRow" },
+    t.thumb ? h("img", { src: t.thumb, alt: "" }) : h("span", { className: "verNoThumb" }, "🎬"),
+    h("div", { className: "verMeta" }, h("b", {}, t.title), h("span", { className: "note" }, `deleted ${ago(t.deletedAt)} · ${Math.max(0, Math.ceil((t.expires - Date.now()) / 86400000))} days left`)),
+    h("div", { className: "verBtns" },
+      h("button", { onclick: async () => {
+        const rec = await hist.takeFromTrash(t.id);
+        if (!rec) return;
+        saveProject(t.id, rec.world, { ...rec.meta });
+        if (rec.board) try { localStorage.setItem(board.keyOf(t.id), JSON.stringify(rec.board)); } catch {}
+        notify({ title: "Restored", body: `“${t.title}” is back in your projects.`, ms: 3000 });
+        openTrash(); if (home.open) home.show();
+      } }, "↺ Restore"),
+      armed(h("button", { className: "link danger" }, "Delete forever"), async () => { await hist.purgeTrash(t.id); openTrash(); }))))),
+    h("div", { className: "btns", style: "justify-content:flex-end" }, armed(h("button", { className: "danger" }, "Empty Trash"), async () => { await hist.emptyTrash(); openTrash(); })));
+}
+// A button that needs a second click within 2.5 s.
+function armed(btn, run) {
+  const text = btn.textContent;
+  btn.onclick = () => { if (btn.dataset.armed) { run(); return; } btn.dataset.armed = "1"; btn.textContent = "Sure? Click again"; setTimeout(() => { btn.dataset.armed = ""; btn.textContent = text; }, 2500); };
+  return btn;
+}
+async function downloadBackup() {
+  const projects = listProjects().map((p) => { let b = null; try { b = JSON.parse(localStorage.getItem(board.keyOf(p.id)) || "null"); } catch {} return { meta: p, world: loadProject(p.id), board: b }; });
+  let h2 = { versions: [], trash: [] };
+  try { h2 = await hist.exportHistory(); } catch {}
+  const data = { app: "world-builder", v: 1, exported: new Date().toISOString(), projects, ...h2 };
+  download(`world-builder-backup-${new Date().toISOString().slice(0, 10)}.json`, new Blob([JSON.stringify(data)], { type: "application/json" }));
+  notify({ title: "⬇ Backup downloaded", body: `${projects.length} projects, ${h2.versions.length} versions, ${h2.trash.length} in the Trash.`, ms: 4000 });
+}
+function pickBackup() {
+  const input = h("input", { type: "file", accept: "application/json,.json", onchange: async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try {
+      const data = JSON.parse(await f.text());
+      if (data?.app !== "world-builder") throw new Error("That file isn't a World Builder backup.");
+      const local = new Map(listProjects().map((p) => [p.id, p]));
+      let n = 0;
+      for (const p of data.projects || []) {
+        if (!p?.meta?.id || !p.world) continue;
+        const mine = local.get(p.meta.id);
+        if (mine && mine.updated >= (p.meta.updated || 0)) continue;
+        saveProject(p.meta.id, p.world, { ...p.meta });
+        if (p.board) try { localStorage.setItem(board.keyOf(p.meta.id), JSON.stringify(p.board)); } catch {}
+        n++;
+      }
+      let added = 0;
+      try { added = await hist.importHistory(data); } catch {}
+      notify({ title: "⬆ Backup restored", body: `${n} project${n === 1 ? "" : "s"} updated, ${added} versions added.`, ms: 4500 });
+      closeModal(); if (home.open) home.show();
+    } catch (err) { notify({ title: "Couldn't restore", body: err.message, kind: "err" }); }
+  } });
+  input.click();
+}
+
 function openShortcuts() {
   const groups = {};
   for (const a of ACTIONS) (groups[a.group] ||= []).push(a);
-  const fixed = [["Drag · right-drag · scroll", "orbit · pan · zoom"], ["W A S D · Q E", "move the view · down / up"], ["Point / click", "select (hover-select: H)"], ["Drag selected item", "move it (Shift = up / down)"], ["Double-click", "edit parts / pose joints"], ["Drag a library card", "drop it onto the scene"]];
+  const fixed = [["Drag · right-drag · scroll", "orbit · pan · zoom"], ["Arrow keys · Q E", "move the view · down / up (W A S D while flying)"], ["Point / click", "select (hover-select: H)"], ["Drag selected item", "move it (Shift = up / down)"], ["Double-click", "edit parts / pose joints"], ["Drag a library card", "drop it onto the scene"]];
   const rowFor = (a) => {
     const key = h("kbd", {}, prettyKey(comboFor(a)));
     const change = h("button", { className: "link", onclick: () => {
@@ -2084,6 +2385,7 @@ function openShortcuts() {
         openShortcuts();
       };
       addEventListener("keydown", onKey, true);
+      modalCleanup.push(() => { removeEventListener("keydown", onKey, true); rebinding = false; });
     } }, "change");
     return h("div", { className: "scRow" }, key, h("span", {}, a.label), change);
   };
@@ -2122,7 +2424,18 @@ async function exportGLB() {
 $("#jsonFile").onchange = async (e) => {
   const f = e.target.files[0];
   if (!f) return;
-  try { setWorld(JSON.parse(await f.text())); say("agent", "Loaded " + f.name); closeModal(); } catch (err) { say("err", "⚠ Could not load: " + err.message); }
+  try {
+    const data = JSON.parse(await f.text());
+    if (data?.app === "world-builder") throw new Error("That's a full backup. Use 🕘 History → Restore a backup.");
+    const looksLikeWorld = data && typeof data === "object" && (data.environment || Array.isArray(data.objects) || Array.isArray(data.characters));
+    if (!looksLikeWorld) throw new Error("This file isn't a World Builder world (no environment, objects or characters).");
+    if (!data.title) data.title = f.name.replace(/\.json$/i, "");
+    // a loaded file becomes its own project; the open one stays as it was
+    ui.project = null; pristine = false; board.reset();
+    setWorld(data);
+    say("agent", `Loaded ${f.name} as a new project. The project you had open is unchanged in the main menu.`);
+    closeModal();
+  } catch (err) { say("err", "⚠ Could not load: " + err.message); notify({ title: "Couldn't load that file", body: err.message, kind: "err" }); }
   e.target.value = "";
 };
 
@@ -2202,6 +2515,16 @@ function carryHandEdits(prev, next) {
 }
 
 // Run the AI engine: new world or an edit of the current one. Used by chat, Quick Board and MCP.
+// Show the busy pill with a Stop button around any long AI call.
+async function withBusy(text, fn) {
+  if (sendCtl) throw new Error("Already working, wait for it to finish.");
+  $("#busyText").textContent = text;
+  $("#busy").classList.add("show");
+  $("#go").disabled = true;
+  sendCtl = new AbortController();
+  try { return await fn(sendCtl.signal); }
+  finally { sendCtl = null; $("#go").disabled = false; $("#busy").classList.remove("show"); }
+}
 async function runAgent({ prompt, image = null, editing = false, detail = ui.detail, quiet = false }) {
   const a = agent || (await agentReady);
   if (sendCtl) throw new Error("Already building, wait for it to finish.");
@@ -2217,9 +2540,12 @@ async function runAgent({ prompt, image = null, editing = false, detail = ui.det
     });
     data.environment.detail = detail === "detailed" ? "detailed" : editing ? world.environment.detail || "quick" : "quick";
     const before = editing ? lastSnap : null;
+    if (editing && ui.project) hist.recordVersion(ui.project, { world, board: board?.snapshot(), label: "Before AI edit: " + prompt.slice(0, 50), kind: "restore" }).catch(() => {});
+    queueVersion("ai", (editing ? "AI edit: " : "AI build: ") + prompt.replace(/\s+/g, " ").slice(0, 60));
     if (editing) { carryHandEdits(world, data); enforceLocks(world, data); }
     else if (!quiet && !pristine) ui.project = null; // a new world becomes a new project (unless the current one is an untouched template)
     lastThumb = 0; // an AI build changes the scene a lot: refresh the project thumbnail
+    pristine = false;
     setWorld(data, { keepCamera: Boolean(editing) });
     if (before) { undoStack.push(before); refreshChrome(); } // agent edits are undoable too
     return { data, seconds: (performance.now() - t0) / 1000 };
@@ -2229,10 +2555,25 @@ async function runAgent({ prompt, image = null, editing = false, detail = ui.det
     $("#busy").classList.remove("show");
   }
 }
+const EDIT_WORDS = /\b(add|make|change|move|remove|delete|put|place|replace|turn|rotate|set|swap|give|let|bigger|smaller|more|less|another|also|too|instead|them|they|him|her|it|its|this|that|these|those|daalo|dalo|karo|hatao|badlo|lagao|banao)\b/i;
+const PLACE_WORDS = /\b(room|kitchen|bedroom|living room|dining|street|city|forest|village|beach|island|office|cafe|restaurant|house|castle|desert|mountain|studio|park|market|station|school|hospital|temple|palace|bar|club|warehouse|alley|road|field|garden|lake|river|jungle|space|planet|cave|ship|train|stadium|hall|church|mosque|factory|rooftop|corridor|ghar|gaon|shehar|bazaar|mandir|dukaan|jungle)\b/gi;
+function looksLikeNewWorld(p) {
+  const t = p.trim();
+  if (EDIT_WORDS.test(t)) return false;
+  if (/^(build|create|generate|new)\b/i.test(t)) return true;
+  if (!/^(a|an)\s/i.test(t)) return false;
+  const here = `${world?.title || ""} ${world?.summary || ""}`.toLowerCase();
+  const places = (t.match(PLACE_WORDS) || []).map((w) => w.toLowerCase());
+  return places.length > 0 && places.every((w) => !here.includes(w)); // a different place than the one we're in
+}
 async function send(prompt) {
   prompt = prompt.trim();
   if (!prompt || sendCtl) return;
-  const editing = Boolean($("#edit").checked && world?.title);
+  let editing = Boolean($("#edit").checked && world?.title);
+  if (editing && looksLikeNewWorld(prompt)) {
+    editing = false;
+    notify({ title: "Building a new world", body: "That reads like a new place, so it becomes a new project. To change the current scene instead, say what to change (add, move, make…).", ms: 4500, tip: "new-vs-edit" });
+  }
   const image = attached;
   say("user", prompt, null, image?.dataUrl);
   $("#prompt").value = "";
@@ -2300,7 +2641,8 @@ function renderFrame() {
 const clock = new THREE.Clock();
 let frame = 0;
 renderer.setAnimationLoop(() => {
-  const dt = Math.min(clock.getDelta(), 0.1);
+  const dt = Math.min(clock.getDelta(), 0.25);
+  if (home?.open && !modal.classList.contains("show")) return; // the menu covers the stage: don't spend the GPU on a hidden scene
   updateMovement(dt);
   video?.tick(dt);
   if (video?.drivesCamera()) { /* the video timeline poses shotCam */ }
@@ -2318,14 +2660,18 @@ const app = {
   get world() { return world; }, get items() { return items; }, get selected() { return selected; }, get envRoot() { return envRoot; },
   get previewItem() { return previewItem; }, set previewItem(v) { previewItem = v; }, get shotView() { return shotView; }, get agent() { return agent; },
   get hostEnv() { return hostEnv; }, get placing() { return placing; }, get busy() { return Boolean(sendCtl); },
-  ui, saveUI, scene, renderer, viewCam, shotCam, orbit, stageEl, tc, THREE, h, $, round, heightAt, camCtx, ACTIONS,
+  ui, saveUI, scene, renderer, shotCam, orbit, stageEl, tc, THREE, h, $, round, heightAt, camCtx, ACTIONS,
   select, commit, refreshChrome, renderInspector, renderLib, rebuildItems, rebuildItem, refreshRigs, setWorld, say, notify,
   modal, box, closeModal, download, slug, labelsForRender, addItem, removeItem, startPlacing, addCameraPreset, uniqueName,
   enterShotView, exitShotView, setAppMode, isLocked, lockedNote, toggleItemLock, setGroupLock, enforceLocks, openPackDialog, runAgent, setAttachment,
   field, sliderField, selectField, toggleField, xyzField, numInput, focusOn, setView, renderFrame, pickAt, surfaceHit, ownerOf, itemLabel,
   applyAgent: () => applyAgent(), presetFor, shotRect, persist, makeThumb, setDetail, openShortcuts, openCommandPalette, onStageResize,
-  newProject(w, m = ui.mode) { ui.project = null; setWorld(w); setHistory(false); persist(); pristine = true; setAppMode(m); },
-  openWorld(id, w, m) { ui.project = id; pristine = false; saveUI(); setWorld(w); setHistory(false); setAppMode(m); },
+  newProject(w, m = ui.mode) { ui.project = null; board.reset(); setWorld(w); setHistory(false); persist(); pristine = true; setAppMode(m); },
+  openWorld(id, w, m) { ui.project = id; pristine = false; saveUI(); setWorld(w); board.load(id); setHistory(false); setAppMode(m); },
+  getAgent: async () => agent || (await agentReady),
+  withBusy, busyText: (t) => ($("#busyText").textContent = t), modelChoice: () => $("#model").value,
+  freshProject() { if (!pristine) ui.project = null; pristine = false; },
+  get board() { return board; }, queueVersion, openHistory, openTrash, normalCursor, trashProjectById, downloadBackup, pickBackup, get viewCam() { return viewCam; },
 };
 let video = null, board = null, home = null, bridge = null;
 video = initVideo(app);
@@ -2341,6 +2687,8 @@ const BLANK = { title: "", summary: "", environment: { sky: "day", background: n
   if (legacy && !ui.project) ui.project = legacy;
   const w = ui.project ? loadProject(ui.project) : null;
   if (w?.environment) setWorld(w); else { ui.project = null; setWorld(BLANK); setHistory(true); }
+  board.load(ui.project);
+  hist.prune();
   document.body.dataset.mode = ui.mode;
   if (ui.mode === "board") board.enter();
   if (ui.mode === "video") video.enter();

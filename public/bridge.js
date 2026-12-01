@@ -72,6 +72,24 @@ export function initBridge(app, env) {
       const c = renderShot({ scene: app.scene, entry, ctx: app.camCtx(), height, labels: labels ? app.labelsForRender() : [], exposure: app.renderer.toneMappingExposure });
       return { png: c.toDataURL("image/png").split(",")[1], name: entry.name, width: c.width, height: c.height };
     },
+    plan_board: async ({ text, frames = 0, aspect = "16:9" }) => {
+      const b = app.board;
+      app.setAppMode("board");
+      b.setText(String(text || ""));
+      b.state.count = Number(frames) || 0;
+      b.state.aspect = aspect;
+      await b.planStory({ build: true });
+      const p = b.plan;
+      if (!p) throw new Error(b.state.status || "Planning failed.");
+      return { title: p.title, logline: p.logline, scenes: p.scenes.map((s, i) => ({ scene: i + 1, title: s.title, light: s.light, characters: s.characters.map((c) => c.name) })),
+        frames: p.frames.map((f, i) => ({ frame: i + 1, scene: f.scene + 1, beat: f.beat, shot: b.describeSpec(f), subject: f.subject, other: f.other, dialogue: f.dialogue, seconds: f.seconds })), status: b.state.status };
+    },
+    storyboard: async () => {
+      const b = app.board;
+      if (!b.plan?.frames.length) throw new Error("No board yet. Call plan_board first.");
+      const c = await b.storyboardCanvas();
+      return { png: c.toDataURL("image/png").split(",")[1], frames: b.plan.frames.length };
+    },
     render_board: () => {
       if (!app.world.cameras.length) throw new Error("No cameras yet.");
       const c = shotSheet({ scene: app.scene, cameras: app.world.cameras, ctx: app.camCtx(), getLabels: () => app.labelsForRender(), exposure: app.renderer.toneMappingExposure });

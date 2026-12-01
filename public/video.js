@@ -210,7 +210,7 @@ export function initVideo(app) {
           app.select(it, false);
           const x0 = e.clientX, s0 = a.start;
           blk.setPointerCapture(e.pointerId);
-          blk.onpointermove = (ev) => { a.start = Math.max(0, round(s0 + (ev.clientX - x0) / pxPerSec(), 2)); blk.style.left = (a.start / D) * 100 + "%"; dirty = true; };
+          blk.onpointermove = (ev) => { a.start = Math.min(Math.max(0, D - a.dur), Math.max(0, round(s0 + (ev.clientX - x0) / pxPerSec(), 2))); blk.style.left = (a.start / D) * 100 + "%"; dirty = true; };
           blk.onpointerup = () => { blk.onpointermove = null; it.entry.actions.sort((p, q) => p.start - q.start); app.commit(); };
         };
         track.append(blk);

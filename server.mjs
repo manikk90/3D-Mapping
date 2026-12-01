@@ -4,7 +4,8 @@ import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
-import { WorldSchema, KINDS, normalizeWorld } from "./schema.mjs";
+import { WorldSchema, PlanSchema, KINDS, normalizeWorld } from "./schema.mjs";
+import { planTask, PLAN_FORMAT, normalizePlan, offlinePlan } from "./public/planner.js";
 import { offlineWorld } from "./public/offline.js";
 import { SYSTEM, FORMAT } from "./public/prompt.js";
 import { PROMPT_RULES } from "./public/agent-prompts.js";
@@ -109,6 +110,29 @@ async function buildWorld(opts) {
   return buildWithClaude(opts);
 }
 
+// ---------- board planning: story / prompt / images → scenes + shot list ----------
+async function planBoard({ text, images = [], frames = 0, current = null, model, engine }) {
+  images = (Array.isArray(images) ? images : []).slice(0, 5);
+  const task = planTask({ text, frames, imageCount: images.length, current });
+  if (engine?.type === "custom") {
+    const user = [...images.map((url) => ({ type: "image_url", image_url: { url } })), { type: "text", text: task }];
+    const reply = await customChat(engine, [{ role: "system", content: PLAN_FORMAT }, { role: "user", content: images.length ? user : task }], { json: true });
+    return normalizePlan(looseJson(reply), { frames });
+  }
+  if (!client) return offlinePlan(text, { frames, world: current ? { characters: current.characters, title: current.title } : null, mode: current ? "scene" : "story", imageCount: images.length });
+  const content = images.map((img) => { const { mediaType, data } = parseImage(img); return { type: "image", source: { type: "base64", media_type: mediaType, data } }; });
+  content.push({ type: "text", text: task });
+  const stream = client.beta.messages.stream({
+    model, max_tokens: 24000, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default",
+    output_config: { effort: EFFORT, format: zodOutputFormat(PlanSchema) },
+    messages: [{ role: "user", content }],
+  });
+  const msg = await stream.finalMessage();
+  if (msg.stop_reason === "refusal") throw new Error("The model declined this request.");
+  if (msg.stop_reason === "max_tokens") throw new Error("The plan was too long and got cut off. Ask for fewer frames.");
+  return normalizePlan(JSON.parse(msg.content.filter((b) => b.type === "text").map((b) => b.text).join("")), { frames });
+}
+
 // ---------- MCP bridge: the MCP server forwards tool calls to the open browser tab ----------
 const bridge = { clients: new Set(), pending: new Map(), seq: 0, calls: 0 };
 function bridgeSend(cmd, args) {
@@ -142,6 +166,14 @@ const server = http.createServer(async (req, res) => {
       const who = engine?.type === "custom" ? `custom:${engine.model}` : hasKey ? chosen : "offline";
       console.log(`[build] ${((Date.now() - t0) / 1000).toFixed(1)}s ${who} ${detail || "quick"} objs=${world.objects.length} chars=${world.characters.length} cams=${world.cameras.length}${image ? " +image" : ""}  "${prompt.slice(0, 60)}"`);
       return send(res, 200, world);
+    }
+    if (req.method === "POST" && url === "/api/plan") {
+      const { text, images, frames, current, model, engine } = await readBody(req, 30 * 1024 * 1024);
+      if (!text && !(images || []).length && !current) throw fail(400, "Give a story, a prompt, an image or a scene to plan.");
+      const t0 = Date.now();
+      const plan = await planBoard({ text: String(text || ""), images, frames: Number(frames) || 0, current, model: MODELS.includes(model) ? model : DEFAULT_MODEL, engine });
+      console.log(`[plan] ${((Date.now() - t0) / 1000).toFixed(1)}s scenes=${plan.scenes.length} frames=${plan.frames.length}${(images || []).length ? " +" + images.length + " images" : ""}`);
+      return send(res, 200, plan);
     }
     if (req.method === "POST" && url === "/api/prompt") {
       const { shot, engine } = await readBody(req, 1024 * 1024);

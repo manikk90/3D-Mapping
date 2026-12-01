@@ -25,6 +25,8 @@ export function initHome(app) {
           h("div", {}, h("h1", {}, "🎬 ", h("b", {}, "World Builder")), h("p", { className: "note" }, "A previs studio: build a world from words or a photo, block it, light it, shoot it.")),
           h("div", { className: "inline" },
             h("button", { onclick: () => settings() }, "⚙ AI & MCP"),
+            h("button", { title: "Deleted projects stay here for 30 days", onclick: () => app.openTrash() }, "🗑 Trash"),
+            h("button", { title: "Download every project, its history and the Trash as one file", onclick: () => app.downloadBackup() }, "⬇ Backup"),
             h("button", { onclick: () => app.openShortcuts() }, "⌨ Shortcuts"),
             w.title ? h("button", { className: "primary", onclick: () => openMode(app.ui.mode === "home" ? "previs" : app.ui.mode) }, "Back to “" + w.title.slice(0, 28) + "” →") : null)),
         h("div", { className: "sub" }, w.title ? `Continue “${w.title}” in…` : "Start in…"),
@@ -46,8 +48,8 @@ export function initHome(app) {
   function projectCard(p) {
     const del = h("button", { className: "link danger", onclick: (e) => {
       e.stopPropagation();
-      if (del.dataset.armed) { removeProject(p.id); if (app.ui.project === p.id) app.ui.project = null; show(); return; }
-      del.dataset.armed = "1"; del.textContent = "Delete?"; setTimeout(() => { del.dataset.armed = ""; del.textContent = "🗑"; }, 2500);
+      if (del.dataset.armed) { app.trashProjectById(p.id).then(() => show()); return; }
+      del.dataset.armed = "1"; del.textContent = "To Trash?"; setTimeout(() => { del.dataset.armed = ""; del.textContent = "🗑"; }, 4000);
     } }, "🗑");
     return h("div", { className: "projCard glass" + (app.ui.project === p.id ? " current" : ""), onclick: () => open(p) },
       p.thumb ? h("img", { src: p.thumb, alt: "" }) : h("div", { className: "projNoThumb" }, "🎬"),
@@ -132,7 +134,7 @@ export function initHome(app) {
         h("li", {}, "Start the app: ", h("code", {}, "npm start"), " and keep http://localhost:5173 open."),
         h("li", {}, "Claude Code: ", h("code", {}, "claude mcp add world-builder -- node /path/to/world-builder/mcp-server.mjs"), " ", copy("claude mcp add world-builder -- node /path/to/world-builder/mcp-server.mjs")),
         h("li", {}, "Claude Desktop / Cursor / other clients: add this to the MCP config ", copy(snippet), h("pre", {}, snippet))),
-      h("div", { className: "note" }, "Tools: get_scene · set_scene · build_world · add_object · add_character · add_crowd · add_light · add_camera · update_item · remove_item · animate_character · set_lock · list_shots · render_shot · render_board."));
+      h("div", { className: "note" }, "Tools: plan_board · storyboard · get_scene · set_scene · build_world · add_object · add_character · add_crowd · add_light · add_camera · update_item · remove_item · animate_character · set_lock · list_shots · render_shot · render_board."));
   }
 
   return { show, hide, settings, get open() { return Boolean(el); } };

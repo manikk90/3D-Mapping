@@ -61,8 +61,12 @@ function offlineEdit(w, p) {
     let pair = chairs;
     for (let i = 0; i < chairs.length; i++) for (let j = i + 1; j < chairs.length; j++)
       if (Math.abs(((chairs[i].rot_y - chairs[j].rot_y + 540) % 360) - 180) < 5) { pair = [chairs[i], chairs[j]]; i = j = 99; }
-    w.characters.forEach((c, i) => { const ch = pair[i % Math.max(1, pair.length)]; if (!ch) return; Object.assign(c, { x: ch.x, z: ch.z, rot_y: ch.rot_y, pose: "sit" }); });
-    did.push("seated the characters on the chairs");
+    if (!w.characters.length) did.push("there's nobody to seat yet (add characters first)");
+    else if (!chairs.length) did.push("there are no chairs to sit on (add chairs first)");
+    else {
+      w.characters.forEach((c, i) => { const ch = pair[i % Math.max(1, pair.length)]; if (!ch) return; Object.assign(c, { x: ch.x, z: ch.z, rot_y: ch.rot_y, pose: "sit" }); });
+      did.push("seated the characters on the chairs");
+    }
   }
   if (has(p, "shot", "camera", "ots", "coverage", "wide")) {
     const [a, b] = w.characters;
@@ -169,7 +173,7 @@ function newOfflineWorld(prompt, p, { hasImage = false, detail = "quick" } = {})
   const O = (kind, x, z, s = 1, extra = {}) =>
     objects.push({ kind, x, y: 0, z, sx: s, sy: s, sz: s, rot_y: Math.round(r() * 360), color: null, label: null, ...extra });
 
-  if (has(p, "city", "shehar", "town")) {
+  if (has(p, "city", "shehar", "town", "street", "road", "alley", "neon", "traffic", "sadak", "gali")) {
     for (let gx = -4; gx <= 4; gx++)
       for (let gz = -4; gz <= 4; gz++) {
         if (gx === 0 || gz === 0) continue;
@@ -218,6 +222,6 @@ function newOfflineWorld(prompt, p, { hasImage = false, detail = "quick" } = {})
     lights,
     characters,
     cameras: [],
-    camera: has(p, "city", "shehar", "town") ? { x: 170, y: 130, z: 170, tx: 0, ty: 10, tz: 0 } : { x: 90, y: 60, z: 90, tx: 0, ty: 0, tz: 0 },
+    camera: has(p, "city", "shehar", "town", "street", "road", "alley", "neon", "traffic", "sadak", "gali") ? { x: 170, y: 130, z: 170, tx: 0, ty: 10, tz: 0 } : { x: 90, y: 60, z: 90, tx: 0, ty: 0, tz: 0 },
   };
 }

@@ -140,3 +140,38 @@ export function normalizeWorld(w) {
   w.environment.terrain_shape ||= "open";
   return w;
 }
+
+// ---------- board plan (story / prompt / images → scenes + shot list) ----------
+import { LIB } from "./public/shotlib.js";
+const libIds = (cat) => LIB[cat].map((e) => e.id);
+export const PlanSchema = z.object({
+  title: z.string(),
+  logline: z.string(),
+  style: z.object({ genre: z.string(), mood: z.string(), palette: z.string() }),
+  scenes: z.array(z.object({
+    title: z.string(),
+    location: z.string().describe("complete brief for the 3D set builder: place, interior/exterior, era, set pieces and arrangement, time, weather"),
+    time: z.enum(["day", "night", "sunset", "dawn", "overcast", "interior"]),
+    light: z.enum(libIds("light")),
+    characters: z.array(z.object({ name: z.string(), type: z.enum(CHARACTER_TYPES), look: z.string() })),
+    blocking: z.string(),
+    image: z.number().int().nullable().describe("index of the attached image that shows this location, or null"),
+  })),
+  frames: z.array(z.object({
+    scene: z.number().int(),
+    beat: z.string(),
+    size: z.enum(libIds("size")),
+    angle: z.enum(libIds("angle")),
+    view: z.enum(libIds("view")),
+    subject: z.string().nullable(),
+    other: z.string().nullable(),
+    comp: z.enum(libIds("comp")),
+    light: z.enum(libIds("light")).nullable(),
+    move: z.enum(libIds("move")),
+    lens_mm: z.number().nullable(),
+    poses: z.array(z.object({ name: z.string(), pose: z.enum(POSES) })).nullable(),
+    dialogue: z.string().nullable(),
+    seconds: z.number(),
+  })),
+});
+

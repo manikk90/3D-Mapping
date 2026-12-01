@@ -31,8 +31,8 @@ export function openPalette(commands, { placeholder = "Type a command or an item
       const l = document.createElement("span"); l.textContent = (c.icon ? c.icon + "  " : "") + c.label;
       const r = document.createElement("small"); r.textContent = c.keys || c.group || "";
       row.append(l, r);
-      row.onmouseenter = () => { idx = i; render(); };
-      row.onclick = () => run(c);
+      row.onmouseenter = () => { if (idx === i) return; idx = i; list.querySelectorAll(".paletteRow").forEach((r, k) => r.classList.toggle("on", k === i)); };
+      row.onmousedown = (e) => { e.preventDefault(); run(c); }; // mousedown: the input keeps focus and no re-render can swallow the click
       return row;
     }));
     if (!shown.length) { const e = document.createElement("div"); e.className = "paletteEmpty"; e.textContent = "No matches"; list.append(e); }
@@ -48,7 +48,13 @@ export function openPalette(commands, { placeholder = "Type a command or an item
   });
   input.addEventListener("input", () => { idx = 0; render(); });
   wrap.addEventListener("pointerdown", (e) => { if (e.target === wrap) closePalette(); });
+  escHandler = (e) => { if (e.key === "Escape") { closePalette(); e.preventDefault(); e.stopPropagation(); } else if (document.activeElement !== input && e.key.length === 1) input.focus(); };
+  addEventListener("keydown", escHandler, true);
   render();
   input.focus();
 }
-export function closePalette() { document.getElementById("palette")?.remove(); }
+let escHandler = null;
+export function closePalette() {
+  if (escHandler) { removeEventListener("keydown", escHandler, true); escHandler = null; }
+  document.getElementById("palette")?.remove();
+}

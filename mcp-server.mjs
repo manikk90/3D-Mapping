@@ -136,6 +136,21 @@ server.registerTool("render_shot", {
   return { content: [{ type: "image", data: r.png, mimeType: "image/png" }, { type: "text", text: `${r.name} · ${r.width}x${r.height}` }] };
 }));
 
+server.registerTool("plan_board", {
+  title: "Plan a storyboard from a story",
+  description: "Give a story, a script, a scene description or a one-line prompt (English or Hinglish). World Builder's AI plans the scenes and a shot list (shot size, angle, viewpoint, composition, lighting, camera move per frame), builds each 3D set, frames every shot with real cameras and renders the board. Returns the plan; call storyboard for the image.",
+  inputSchema: { text: z.string(), frames: z.number().int().min(0).max(24).default(0).describe("0 = as many as the story needs"), aspect: z.enum(["16:9", "2.39:1", "4:3", "1:1", "9:16"]).default("16:9") },
+}, guard(async (a) => text(await call("plan_board", a))));
+
+server.registerTool("storyboard", {
+  title: "Storyboard image",
+  description: "The current Quick Board as one annotated storyboard PNG (frame number, shot, beat, dialogue).",
+  inputSchema: {},
+}, guard(async () => {
+  const r = await call("storyboard");
+  return { content: [{ type: "image", data: r.png, mimeType: "image/png" }, { type: "text", text: `${r.frames} frames` }] };
+}));
+
 server.registerTool("render_board", {
   title: "Render shot board",
   description: "Render every shot camera side by side (a storyboard / angle board) and return the image.",
