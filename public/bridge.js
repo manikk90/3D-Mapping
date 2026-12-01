@@ -1,0 +1,94 @@
+// MCP bridge client: the local server relays tool calls from mcp-server.mjs to this tab.
+import { sanitizeWorld, LOCK_GROUPS } from "./catalog.js";
+import { describeShot } from "./export-pack.js";
+import { renderShot, shotSheet } from "./render.js";
+
+export function initBridge(app, env) {
+  if (env.host !== "server" || typeof EventSource === "undefined") return null;
+  let announced = false;
+  const es = new EventSource("/api/bridge/events");
+  const reply = (body) => fetch("/api/bridge/result", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
+
+  const find = ({ list, name, index }) => {
+    const its = app.items.filter((i) => i.list === list);
+    const it = name != null ? its.find((i) => i.entry.name === name || i.entry.label === name) : its[index ?? -1];
+    if (!it) throw new Error(`No ${list.slice(0, -1)} called ${name ?? "#" + index}.`);
+    return it;
+  };
+  const clean = (list, entry) => {
+    const w = sanitizeWorld({ title: "x", environment: app.world.environment, characters: list === "cameras" || list === "lights" ? app.world.characters : [], [list]: [entry] });
+    return w[list][0];
+  };
+  const summary = () => {
+    const w = app.world;
+    return { title: w.title, objects: w.objects.length, characters: w.characters.map((c) => c.name), crowds: w.crowds.length, cameras: w.cameras.map((c) => c.name), lights: w.lights.length, locks: w.locks };
+  };
+
+  const handlers = {
+    get_scene: () => JSON.parse(JSON.stringify(app.world)),
+    set_scene: ({ world }) => { const w = sanitizeWorld(world); app.enforceLocks(app.world, w); app.setWorld(w, { keepCamera: true, resetHistory: false }); app.commit(); return summary(); },
+    build_world: async ({ prompt, edit = true, detail = "quick" }) => { const { data } = await app.runAgent({ prompt, editing: edit && Boolean(app.world.title), detail, quiet: true }); return { summary: data.summary, ...summary() }; },
+    add_item: ({ list, entry, face }) => {
+      const e = clean(list, entry);
+      if (!e) throw new Error("That entry wasn't valid.");
+      if (face && list === "characters") {
+        const t = app.world.characters.find((c) => c.name === face);
+        if (!t) throw new Error(`No character called ${face} to face.`);
+        e.rot_y = Math.round((Math.atan2(t.x - e.x, t.z - e.z) * 180) / Math.PI);
+      }
+      if (e.name && app.world[list].some((x) => x.name === e.name)) e.name = app.uniqueName(e.name, list);
+      app.addItem(list, e, { selectIt: false });
+      return e;
+    },
+    add_camera: (a) => {
+      let e;
+      if (a.preset) { e = app.presetFor(a.preset, a.subject); if (!e) throw new Error("That preset needs two characters."); }
+      else e = clean("cameras", { name: a.name || "Camera", x: a.x ?? 0, y: a.y ?? 1.6, z: a.z ?? 5, look_at: a.look_at || null, tx: a.tx ?? 0, ty: a.ty ?? 1, tz: a.tz ?? 0, focal_mm: a.focal_mm ?? 35, aspect: "16:9", move: "static", move_seconds: 4 });
+      if (a.name) e.name = a.name;
+      e.name = app.world.cameras.some((c) => c.name === e.name) ? app.uniqueName(e.name, "cameras") : e.name;
+      app.addItem("cameras", e, { selectIt: false });
+      return e;
+    },
+    update_item: (a) => {
+      const it = find(a);
+      if (app.isLocked(it)) throw new Error(`${a.name ?? "That item"} is locked.`);
+      const merged = clean(a.list, { ...it.entry, ...a.changes });
+      for (const k of Object.keys(it.entry)) delete it.entry[k];
+      Object.assign(it.entry, merged);
+      app.rebuildItems(); app.commit();
+      return it.entry;
+    },
+    remove_item: (a) => { const it = find(a); if (app.isLocked(it)) throw new Error("That item is locked."); app.removeItem(it); return summary(); },
+    set_lock: ({ group, list, name, index, locked }) => {
+      if (group === "all") { for (const g of LOCK_GROUPS) app.world.locks[g] = locked; app.commit(); }
+      else if (group) { if (!LOCK_GROUPS.includes(group)) throw new Error(`Groups: ${LOCK_GROUPS.join(", ")}, all.`); app.setGroupLock(group, locked); }
+      else { const it = find({ list, name, index }); if (Boolean(it.entry.locked) !== locked) app.toggleItemLock(it); }
+      return app.world.locks;
+    },
+    list_shots: () => app.world.cameras.map((entry, i) => describeShot({ world: app.world, entry, index: i, items: app.items, ctx: app.camCtx(), envRoot: app.envRoot, w: 1920, h: 1080 }).info),
+    render_shot: ({ camera = 0, height = 720, labels = false }) => {
+      const entry = typeof camera === "number" ? app.world.cameras[camera] : app.world.cameras.find((c) => c.name === camera);
+      if (!entry) throw new Error("No such camera. Call list_shots or add_camera first.");
+      const c = renderShot({ scene: app.scene, entry, ctx: app.camCtx(), height, labels: labels ? app.labelsForRender() : [], exposure: app.renderer.toneMappingExposure });
+      return { png: c.toDataURL("image/png").split(",")[1], name: entry.name, width: c.width, height: c.height };
+    },
+    render_board: () => {
+      if (!app.world.cameras.length) throw new Error("No cameras yet.");
+      const c = shotSheet({ scene: app.scene, cameras: app.world.cameras, ctx: app.camCtx(), getLabels: () => app.labelsForRender(), exposure: app.renderer.toneMappingExposure });
+      return { png: c.toDataURL("image/png").split(",")[1], shots: app.world.cameras.length };
+    },
+  };
+
+  es.onmessage = async (msg) => {
+    let data;
+    try { data = JSON.parse(msg.data); } catch { return; }
+    const { id, cmd, args } = data;
+    if (!announced) { announced = true; app.notify({ title: "🤖 An AI app is connected", body: "An MCP client is driving World Builder. You'll see its changes live; Ctrl+Z undoes them.", ms: 6000 }); }
+    try {
+      const fn = handlers[cmd];
+      if (!fn) throw new Error(`Unknown command ${cmd}`);
+      reply({ id, ok: true, result: await fn(args || {}) });
+    } catch (err) { reply({ id, ok: false, error: err.message }); }
+  };
+  return { es, handlers };
+}
