@@ -16,7 +16,7 @@
     --glass-press: rgba(255, 255, 255, 0.12);
     --stroke: rgba(255, 255, 255, 0.09);
     --stroke-hi: rgba(255, 255, 255, 0.18);
-    --text: #eef0f6; --dim: #9aa1b4; --faint: #6b7286;
+    --text: #eef0f6; --dim: #9aa1b4; --faint: #8a91a6;
     --accent: #8b7cff; --accent-2: #4fd1c5; --warm: #ffb86b; --danger: #ff8a9a;
     --grad: linear-gradient(135deg, #8b7cff 0%, #6a8dff 55%, #4fd1c5 120%);
     --font: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -66,7 +66,7 @@
     height: 100%; display: grid; gap: var(--gap); padding: var(--gap);
     padding-left: max(var(--gap), env(safe-area-inset-left, 0px)); padding-right: max(var(--gap), env(safe-area-inset-right, 0px));
     grid-template-columns: 70px minmax(0, 1fr) 330px;
-    grid-template-rows: 50px minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
     grid-template-areas: "top top top" "rail stage insp";
   }
   #app.lib-open { grid-template-columns: 70px 256px minmax(0, 1fr) 330px; grid-template-areas: "top top top top" "rail lib stage insp"; }
@@ -268,6 +268,7 @@
   .projBtns { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; background: rgba(10, 12, 20, 0.7); border-radius: 999px; }
   .tplGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
   body.homeOpen #toasts { z-index: 45; }
+  body.homeOpen #modal { z-index: 40; }
 
   .settingsBody section { border-top: 1px solid var(--stroke); padding: 10px 0; }
   .settingsBody section:first-child { border-top: none; }
@@ -298,7 +299,7 @@
   .tlPlayhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ff6b8a; box-shadow: 0 0 8px #ff6b8a; pointer-events: none; }
   body[data-mode=video] #chat { bottom: auto; top: 12px; width: min(520px, calc(100% - 24px)); }
   body[data-mode=video] #chat #history { max-height: 22vh; }
-  body[data-mode=video] #selBar { top: auto; bottom: calc(42% + 18px); }
+  body[data-mode=video] #selBar { top: 74px; bottom: auto; }
 
   #board { position: absolute; inset: 0; z-index: 4; overflow-y: auto; padding: 14px 14px 120px; background: rgba(8, 10, 18, 0.88); backdrop-filter: blur(6px); }
   .boardHead { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
@@ -320,14 +321,23 @@
     #insp { position: fixed; top: 70px; right: max(var(--gap), env(safe-area-inset-right, 0px)); bottom: var(--gap); width: min(330px, calc(100vw - 24px)); transform: translateX(calc(100% + 28px)); transition: transform .22s ease; }
     body.insp-open #insp { transform: none; }
     #panelBtn, #inspClose { display: inline-block; }
-    .lbl, #help, button .k { display: none; }
+    .lbl, #help, button .k, #keysBtn { display: none; }
+    #top .group button { padding: 5px 7px; }
+    #top { gap: 6px; }
     body[data-mode=board] #app, body[data-mode=board] #app.lib-open { grid-template-columns: 70px 280px minmax(0, 1fr); grid-template-areas: "top top top" "rail lib stage"; }
   }
   /* phones: rail at the bottom, library and inspector as sheets */
   @media (max-width: 760px) {
-    #app, #app.lib-open { grid-template-columns: minmax(0, 1fr); grid-template-rows: 48px minmax(0, 1fr) 60px; grid-template-areas: "top" "stage" "rail"; padding-bottom: max(var(--gap), env(safe-area-inset-bottom, 0px)); }
+    #app, #app.lib-open { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) 60px; grid-template-areas: "top" "stage" "rail"; padding-bottom: max(var(--gap), env(safe-area-inset-bottom, 0px)); }
     #top h1, #worldTitle, #saved { display: none; }
-    body[data-mode=board] #app { grid-template-columns: minmax(0, 1fr); grid-template-areas: "top" "stage" "rail"; }
+    body[data-mode=board] #app, body[data-mode=board] #app.lib-open { grid-template-columns: minmax(0, 1fr); grid-template-areas: "top" "stage" "rail"; }
+    .viewGroup, #redoBtn, #keysBtn, #snapBtn, #lockBtn, #magnetBtn, #paletteBtn { display: none !important; }
+    body.insp-open #lib { display: none; }
+    #top { gap: 4px; padding: 0 4px; }
+    #top .group { padding: 2px; gap: 1px; }
+    #top .group button, #top > button { padding: 4px 6px; }
+    .boardHead { flex-wrap: wrap; }
+    .boardHead > b { flex: 1 1 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .tlLanes { margin-left: 92px; }
     .tlLabel { left: -92px; width: 86px; }
     #timeline { max-height: 48%; }
@@ -345,6 +355,225 @@
     .banner { top: 8px; font-size: 12px; }
   }
   @media (prefers-reduced-motion: reduce) { #insp, button, .card { transition: none; } }
+
+  /* ---- Quick Board v2: modes, shot list, library search ---- */
+  .modeSeg { margin: 2px 0 10px; }
+  .modeSeg button { font-size: 12px; padding: 6px 4px; }
+  .seg.small button { padding: 3px 6px; font-size: 11.5px; }
+  .storyText { min-height: 104px; }
+  .imgRow { align-items: center; flex-wrap: wrap; }
+  .imgChip img { height: 40px !important; }
+  .quickRead { min-height: 16px; margin: 4px 0 2px; color: var(--accent-2); }
+  .optRow { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; }
+  .optRow .seg { flex: 1; max-width: 240px; }
+  .coverChips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .coverChip { padding: 4px 9px; font-size: 12px; border-radius: 999px; }
+  .coverChip.top { border-color: var(--accent); background: rgba(139, 124, 255, 0.16); }
+  .coverChip small { color: var(--faint); }
+  .libSearchWrap { position: relative; }
+  .libSearch { width: 100%; box-sizing: border-box; background: rgba(0, 0, 0, 0.28); border: 1px solid var(--stroke); border-radius: 12px; padding: 8px 11px; outline: none; }
+  .libSearch:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(139, 124, 255, 0.18); }
+  .libHint { margin: 4px 2px 2px; font-size: 11.5px; }
+  .libDrop { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 40; max-height: min(420px, 60vh); overflow-y: auto; padding: 6px; border-radius: 14px; background: rgba(18, 20, 32, 0.97); border: 1px solid var(--stroke-hi); box-shadow: var(--shadow); }
+  .libGroup { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--faint); padding: 8px 8px 3px; }
+  .libItem { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; border-radius: 10px; cursor: pointer; }
+  .libItem.on { background: rgba(139, 124, 255, 0.18); }
+  .libIco { width: 20px; text-align: center; flex: none; }
+  .libTxt { flex: 1; min-width: 0; }
+  .libTxt small { color: var(--warm); font-weight: 600; }
+  .libTxt .note { display: block; font-size: 11.5px; line-height: 1.35; }
+  .libCat { font-size: 10.5px; color: var(--faint); flex: none; padding-top: 2px; }
+  .libEmpty { padding: 10px; color: var(--dim); }
+  .picker { position: fixed; z-index: 120; padding: 6px; border-radius: 14px; overflow-y: auto; background: rgba(18, 20, 32, 0.97) !important; border: 1px solid var(--stroke-hi); box-shadow: var(--shadow); }
+  .picker .libSearch { margin-bottom: 4px; }
+  .popItem { padding: 6px 8px; border-radius: 9px; cursor: pointer; display: flex; flex-direction: column; }
+  .popItem:hover { background: var(--glass-hi); }
+  .popItem.on { background: rgba(139, 124, 255, 0.2); }
+  .popItem .note { font-size: 11px; }
+  .frameList { display: flex; flex-direction: column; gap: 6px; }
+  .sceneHead { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 8px; border-radius: 10px; background: rgba(255, 255, 255, 0.04); cursor: pointer; margin-top: 4px; }
+  .sceneHead.on { background: rgba(79, 209, 197, 0.12); border: 1px solid rgba(79, 209, 197, 0.35); }
+  .frameRow { display: grid; grid-template-columns: 22px 64px 1fr auto; gap: 7px; align-items: start; padding: 6px; border-radius: 12px; border: 1px solid var(--stroke); background: rgba(0, 0, 0, 0.18); cursor: pointer; }
+  .frameRow.on { border-color: var(--accent); background: rgba(139, 124, 255, 0.12); }
+  .fnum { font: 700 12px var(--mono); color: var(--warm); padding-top: 3px; }
+  .fthumb { width: 64px; height: 36px; object-fit: cover; border-radius: 6px; display: block; background: rgba(255, 255, 255, 0.06); }
+  .fthumb.empty { display: grid; place-items: center; color: var(--faint); }
+  .fmain { min-width: 0; }
+  .fbeat { width: 100%; box-sizing: border-box; background: transparent; border: 1px solid transparent; border-radius: 7px; padding: 2px 5px; font-size: 12px; }
+  .fbeat:hover, .fbeat:focus { border-color: var(--stroke); background: rgba(0, 0, 0, 0.25); outline: none; }
+  .fchips { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3px; }
+  .fchip { padding: 1px 7px; font-size: 11px; border-radius: 999px; background: rgba(255, 255, 255, 0.06); white-space: nowrap; }
+  .fchip.who { color: var(--accent-2); }
+  .fchip.dim { opacity: 0.55; padding: 1px 6px; }
+  .fchip.dim:hover { opacity: 1; }
+  .fbtns { display: flex; flex-direction: column; gap: 2px; }
+  .fbtns button { padding: 0 6px; font-size: 11px; line-height: 18px; }
+  .emptyList { padding: 10px 4px; }
+  .specChips { margin: 6px 0; }
+  .lightGrid .card { min-height: 44px; font-size: 11.5px; }
+  .boardLog { margin: -6px 0 10px; }
+  .boardScene { margin-bottom: 14px; }
+  .boardSceneHead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 8px; cursor: pointer; }
+  .boardScene.active .boardSceneHead b { color: var(--accent-2); }
+  .boardCard { cursor: pointer; border: 1px solid transparent; }
+  .boardCard.sel { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(139, 124, 255, 0.25); }
+  .boardEmpty { aspect-ratio: 16 / 9; display: grid; place-items: center; border-radius: 10px; background: rgba(255, 255, 255, 0.04); color: var(--faint); }
+  .boardCard figcaption .beat { color: var(--text); font-size: 12.5px; margin-top: 3px; }
+  .boardCard figcaption .dlg { color: #9fc4ff; font-style: italic; }
+  .boardCard figcaption .warn { color: var(--warm); font-size: 11px; }
+  .histBody { max-height: 52vh; overflow-y: auto; }
+  .verList { display: flex; flex-direction: column; gap: 6px; }
+  .verRow { display: grid; grid-template-columns: 84px 1fr auto; gap: 10px; align-items: center; padding: 6px; border-radius: 12px; border: 1px solid var(--stroke); background: rgba(0, 0, 0, 0.18); }
+  .verRow img, .verNoThumb { width: 84px; height: 48px; object-fit: cover; border-radius: 8px; display: grid; place-items: center; background: rgba(255, 255, 255, 0.05); }
+  .verMeta { display: flex; flex-direction: column; min-width: 0; }
+  .pairCode { font: 700 16px var(--mono); letter-spacing: 0.12em; color: var(--warm); }
+  .remoteOk { color: var(--accent-2); font-weight: 600; margin: 4px 0; }
+  .remoteBox .steps code { word-break: break-all; }
+  .verMeta b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .verBtns { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+  @media (max-width: 760px) {
+    .frameRow { grid-template-columns: 20px 1fr auto; }
+    .frameRow .fthumb { display: none; }
+    .verRow { grid-template-columns: 60px 1fr; }
+    .verRow img, .verNoThumb { width: 60px; height: 34px; }
+    .verBtns { grid-column: 1 / -1; justify-content: flex-start; }
+  }
+
+  /* ---- project tabs under the top bar ---- */
+  #topWrap { grid-area: top; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  #topWrap > #top { height: 50px; flex: none; box-sizing: border-box; }
+  #tabs { display: flex; align-items: center; gap: 6px; min-width: 0; height: 32px; padding: 0 2px; }
+  #tabs:empty { display: none; }
+  .tabList { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; min-width: 0; flex: 0 1 auto; }
+  .tabList::-webkit-scrollbar { display: none; }
+  .ptab { display: flex; align-items: center; gap: 6px; height: 30px; box-sizing: border-box; padding: 0 4px 0 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.04); border: 1px solid var(--stroke); color: var(--dim); cursor: pointer; flex: none; max-width: 230px; user-select: none; }
+  .ptab:hover { background: var(--glass-hi); color: var(--text); }
+  .ptab.on { background: linear-gradient(135deg, rgba(139, 124, 255, 0.3), rgba(79, 209, 197, 0.15)); border-color: rgba(170, 160, 255, 0.55); color: var(--text); }
+  .ptab.fresh .tabName { font-style: italic; }
+  .ptab.dropHere { border-color: var(--accent-2); box-shadow: inset 3px 0 0 var(--accent-2); }
+  .tabIco { font-size: 12px; }
+  .tabName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; max-width: 160px; }
+  .tabDot { color: var(--warm); font-weight: 700; }
+  .tabX { padding: 0 6px; line-height: 20px; border: none; background: transparent; border-radius: 7px; font-size: 11px; color: var(--faint); }
+  .tabX:hover { background: var(--glass-press); color: var(--text); }
+  .tabPlus { height: 30px; min-width: 34px; padding: 0 8px; border-radius: 10px; flex: none; font-size: 16px; line-height: 1; }
+  .tabRename { width: 150px; font-size: 12px; padding: 2px 6px; border-radius: 6px; background: rgba(0, 0, 0, 0.3); border: 1px solid var(--accent); color: var(--text); }
+  @media (max-width: 760px) {
+    #topWrap { gap: 4px; }
+    #topWrap > #top { height: 48px; }
+    #tabs { height: 30px; }
+    .ptab { height: 28px; max-width: 160px; }
+    .tabName { max-width: 96px; }
+  }
+
+  /* ---- navigation gizmo + hand tool ---- */
+  #navGizmo { position: absolute; top: 10px; right: 10px; width: 92px; height: 92px; z-index: 3; cursor: pointer; user-select: none; touch-action: none; }
+  #navGizmo svg { width: 100%; height: 100%; overflow: visible; display: block; }
+  #navGizmo .ngBg { fill: rgba(14, 16, 26, 0); stroke: rgba(255, 255, 255, 0); transition: fill .15s, stroke .15s; }
+  #navGizmo:hover .ngBg, #navGizmo.dragging .ngBg { fill: rgba(14, 16, 26, 0.55); stroke: rgba(255, 255, 255, 0.12); }
+  #navGizmo.dragging { cursor: grabbing; }
+  #navGizmo text { font: 800 10.5px var(--font); fill: #0b0d14; pointer-events: none; }
+  #navGizmo .ngAxis { transition: opacity .12s; }
+  #navGizmo .ngAxis:hover circle { stroke: #fff; stroke-width: 2.5; }
+  #navGizmo line { stroke-linecap: round; }
+  #handBanner { border-color: rgba(255, 184, 107, 0.5); }
+  #handBanner button { border-radius: 999px; padding: 3px 10px; }
+  @media (max-width: 760px) { #navGizmo { width: 74px; height: 74px; } #navBtns { top: 90px; right: 20px; } #navBtns button { width: 30px; height: 30px; font-size: 13px; } #navHud { display: none !important; } }
+
+  /* ---- navigation hud + zoom buttons ---- */
+  html, body { overscroll-behavior: none; }
+  #navBtns { position: absolute; right: 26px; top: 112px; z-index: 3; display: flex; flex-direction: column; gap: 5px; }
+  #navBtns button { width: 34px; height: 34px; padding: 0; border-radius: 11px; font-size: 15px; line-height: 1; display: grid; place-items: center; background: rgba(20, 22, 36, 0.62); backdrop-filter: blur(10px); }
+  #navBtns button.on { background: linear-gradient(135deg, rgba(139, 124, 255, 0.45), rgba(79, 209, 197, 0.25)); border-color: rgba(170, 160, 255, 0.6); }
+  #navBtns hr { border: none; height: 1px; background: var(--stroke); margin: 1px 4px; }
+  #navHud { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 5; display: flex; gap: 6px; padding: 5px 6px; border-radius: 999px; font-size: 12px; pointer-events: none; white-space: nowrap; }
+  #navHud span { padding: 3px 10px; border-radius: 999px; color: var(--dim); }
+  #navHud span.on { background: var(--grad); color: #fff; font-weight: 600; }
+  #magnetBtn.on { background: linear-gradient(135deg, rgba(255, 79, 216, 0.35), rgba(139, 124, 255, 0.25)) !important; border-color: rgba(255, 120, 230, 0.5) !important; }
+  .selLock { font-size: 11.5px; color: var(--warm); padding: 0 6px; white-space: nowrap; }
+  .lockedPos input { opacity: .55; cursor: not-allowed; }
+  .lockNote .callout { font-size: 12px; line-height: 1.45; }
+  .lockNote .callout button { margin-left: 4px; padding: 2px 10px; }
+
+  /* ---- scene check (QC agent) ---- */
+  #qcBtn { position: relative; }
+  #qcBadge { position: absolute; top: -3px; right: -3px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; font: 700 10px/16px var(--font); text-align: center; background: #f5a524; color: #1a1205; box-shadow: 0 0 10px rgba(245, 165, 36, 0.5); }
+  #qcBadge.high { background: #ff5a6e; color: #fff; box-shadow: 0 0 10px rgba(255, 90, 110, 0.55); }
+  #qcPanel { position: absolute; left: 12px; top: 52px; z-index: 6; width: min(380px, calc(100% - 24px)); max-height: calc(100% - 140px); display: flex; flex-direction: column; padding: 12px; border-radius: 18px; }
+  #qcPanel h3 { margin: 0 0 8px; font-size: 13.5px; display: flex; align-items: center; gap: 8px; }
+  #qcPanel h3 small { color: var(--dim); font-weight: 400; }
+  #qcPanel .qcList { overflow-y: auto; display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+  .qcRow { display: grid; grid-template-columns: 10px 1fr auto; gap: 8px; align-items: start; padding: 8px; border-radius: 12px; background: rgba(0, 0, 0, 0.2); border: 1px solid var(--stroke); }
+  .qcRow .sev { width: 9px; height: 9px; border-radius: 50%; margin-top: 4px; background: #8fa0ff; }
+  .qcRow .sev.high { background: #ff5a6e; box-shadow: 0 0 8px #ff5a6e; }
+  .qcRow .sev.med { background: #f5a524; }
+  .qcRow b { font-size: 12.5px; font-weight: 600; display: block; }
+  .qcRow p { margin: 2px 0 0; font-size: 11.5px; color: var(--dim); line-height: 1.4; }
+  .qcRow .qcBtns { display: flex; flex-direction: column; gap: 4px; }
+  .qcRow .qcBtns button { padding: 3px 9px; font-size: 11.5px; border-radius: 8px; white-space: nowrap; }
+  .qcRow.ai { border-color: rgba(139, 124, 255, 0.45); }
+  .qcEmpty { padding: 14px 6px; text-align: center; color: var(--dim); font-size: 12.5px; }
+  #qcPanel .btns { margin-top: 10px; }
+
+  /* ---- info labels ---- */
+  .ilabel { padding: 2px 8px; border-radius: 999px; background: rgba(14, 16, 26, 0.7); border: 1px solid rgba(255, 255, 255, 0.14); color: #e8eaf4; font: 500 11px var(--font); white-space: nowrap; pointer-events: none; transform: translateY(-6px); }
+  .ilabel.loc { font: 700 12.5px var(--font); padding: 3px 11px; background: rgba(79, 209, 197, 0.22); border-color: rgba(79, 209, 197, 0.55); color: #fff; }
+  .ilabel.cam { background: rgba(139, 124, 255, 0.25); border-color: rgba(170, 160, 255, 0.5); }
+  .ilabel.crowd { background: rgba(255, 184, 107, 0.2); border-color: rgba(255, 184, 107, 0.5); }
+  #infoBar { position: absolute; left: 12px; bottom: 14px; z-index: 3; padding: 6px 12px; border-radius: 14px; font-size: 12px; max-width: min(420px, 45%); display: flex; flex-direction: column; gap: 2px; pointer-events: none; }
+  #infoBar b { font-size: 13.5px; }
+  #infoBar span { color: var(--dim); }
+  body.chatOver #infoBar { bottom: auto; top: 52px; }
+
+  .toastDo { padding: 3px 10px; border-radius: 8px; font-size: 12px; background: var(--grad); border-color: transparent; }
+  body.focusMode #app, body.focusMode #app.lib-open { grid-template-columns: 70px minmax(0, 1fr) !important; grid-template-areas: "top top" "rail stage" !important; }
+  body.focusMode #insp, body.focusMode #lib, body.focusMode #chat, body.focusMode #inspHandle { display: none !important; }
+  /* ---- side panels: auto-hide while you work in the canvas, 📌 to keep them docked ---- */
+  .pinBtn { padding: 2px 7px; border-radius: 8px; font-size: 12px; opacity: .65; background: transparent; }
+  .pinBtn:hover { opacity: 1; }
+  .pinBtn.on { opacity: 1; background: linear-gradient(135deg, rgba(139, 124, 255, 0.35), rgba(79, 209, 197, 0.2)); border-color: rgba(170, 160, 255, 0.5); }
+  #inspHandle { position: absolute; right: 0; top: 50%; transform: translateY(-50%); z-index: 4; display: none; width: 24px; height: 104px; font-size: 11.5px; letter-spacing: .02em; padding: 0; border-radius: 12px 0 0 12px; border-right: none; writing-mode: vertical-rl; background: rgba(20, 22, 36, 0.7); backdrop-filter: blur(10px); }
+  #chatPill { display: none; }
+  #chat.mini { width: auto; padding: 4px; border-radius: 999px; }
+  #chat.mini > *:not(#chatPill) { display: none !important; }
+  #chat.mini #chatPill { display: flex; align-items: center; gap: 8px; border: none; background: transparent; padding: 6px 14px; border-radius: 999px; font-size: 12.5px; color: var(--dim); max-width: min(420px, 70vw); }
+  #chat.mini #chatPill:hover { color: var(--text); background: var(--glass-hi); }
+  #chatPill .pillText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #chatPill kbd { font-size: 10px; }
+  #chatPin { margin-left: auto; }
+  @media (min-width: 761px) {
+    body.ah-insp:not(.insp-open):not([data-mode=board]) #inspHandle { display: block; }
+    body.ah-lib:not([data-mode=board]) #lib:not([hidden]) { position: fixed; left: calc(70px + 2 * var(--gap) + max(0px, env(safe-area-inset-left, 0px))); top: var(--stageTop, 100px); bottom: var(--gap); width: 256px; z-index: 7; }
+    body.ah-insp:not([data-mode=board]) #insp, body:not([data-mode=board]) #insp.drawer { position: fixed; top: var(--stageTop, 100px); right: max(var(--gap), env(safe-area-inset-right, 0px)); bottom: var(--gap); width: min(330px, calc(100vw - 24px)); transform: translateX(calc(100% + 28px)); transition: transform .22s ease; z-index: 7; }
+    body.ah-insp.insp-open #insp { transform: none; }
+    body.ah-insp #inspClose { display: inline-block; }
+  }
+  @media (min-width: 1181px) and (max-width: 1365px) { .viewGroup .lbl { display: none; } }
+  @media (min-width: 1181px) {
+    body.ah-insp:not([data-mode=board]) #app { grid-template-columns: 70px minmax(0, 1fr); grid-template-areas: "top top" "rail stage"; }
+    body.ah-insp:not(.ah-lib):not([data-mode=board]) #app.lib-open { grid-template-columns: 70px 256px minmax(0, 1fr); grid-template-areas: "top top top" "rail lib stage"; }
+    body.ah-lib:not(.ah-insp):not([data-mode=board]) #app.lib-open { grid-template-columns: 70px minmax(0, 1fr) 330px; grid-template-areas: "top top top" "rail stage insp"; }
+    body.ah-lib.ah-insp:not([data-mode=board]) #app.lib-open { grid-template-columns: 70px minmax(0, 1fr); grid-template-areas: "top top" "rail stage"; }
+  }
+  @media (min-width: 761px) and (max-width: 1180px) {
+    body.ah-lib:not([data-mode=board]) #app.lib-open { grid-template-columns: 70px minmax(0, 1fr); grid-template-areas: "top top" "rail stage"; }
+    #insp { top: var(--stageTop, 70px); }
+  }
+
+  #previewWrap.collapsed #preview, #previewWrap.collapsed .btns, #previewWrap.collapsed #previewCam { display: none !important; }
+  /* ---- audit fixes: video layout, touch targets, focus, reduced motion (keep last) ---- */
+  body[data-mode=video].ah-insp #insp { bottom: max(var(--gap), 46vh); }
+  :focus-visible { outline: 2px solid #b9b0ff; outline-offset: 2px; }
+  #modalBox:focus { outline: none; }
+  @media (max-width: 760px) { #toasts { bottom: calc(84px + env(safe-area-inset-bottom, 0px)); } }
+  @media (pointer: coarse) {
+    #top .group button, #top > button, .tabX, .tabPlus, .pinBtn, #inspClose, #selBar button, #navBtns button, .seg button { min-width: 40px; min-height: 40px; }
+    input[type=checkbox] { width: 22px; height: 22px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; animation-iteration-count: 1 !important; }
+    .card:hover { transform: none !important; }
+  }
 </style>
 <script type="importmap">
 { "imports": {
@@ -356,6 +585,7 @@
 </head>
 <body>
 <div id="app">
+  <div id="topWrap">
   <header id="top" class="panel">
     <button id="homeBtn" class="iconBtn" title="Main menu (Alt+M)">🏠</button>
     <h1>🎬 <b>World Builder</b></h1>
@@ -372,19 +602,23 @@
       <button data-tm="rotate" title="Rotate (Y)">⟲ <span class="lbl">Rotate</span><span class="k">Y</span></button>
       <button data-tm="scale" title="Scale (U)">⤢ <span class="lbl">Scale</span><span class="k">U</span></button>
     </div>
-    <div class="group">
+    <div class="group viewGroup">
+      <button id="handBtn" title="Hand tool: drag to change the view angle (Tab)">✋ <span class="lbl">Hand</span></button>
       <button id="modeBtn" title="Orbit / Fly (F)">🛰 <span class="lbl">Orbit</span></button>
       <button data-view="hero" title="Reset view (1)">⌂</button>
       <button data-view="iso" title="Isometric (2)">◇</button>
-      <button data-view="top" title="Top (3)">⬇</button>
+      <button data-view="top" title="Top view (3)">⊤</button>
       <button data-view="ground" title="Walk (4)">🚶</button>
     </div>
     <div class="group">
       <button id="undoBtn" title="Undo (Ctrl+Z)">↶</button>
       <button id="redoBtn" title="Redo (Ctrl+Shift+Z)">↷</button>
       <button id="paletteBtn" title="Command palette (Ctrl+K)">⌘K</button>
+      <button id="historyBtn" title="Version history, Trash and backups (Alt+H)">🕘</button>
       <button id="keysBtn" title="Keyboard shortcuts (?)">⌨</button>
       <button id="snapBtn" title="Grid snap (N)">#</button>
+      <button id="magnetBtn" title="Magnetic snap: walls and furniture click together (Shift+N) · hold Ctrl/⌘ while dragging to place freely">🧲</button>
+      <button id="qcBtn" title="Scene check: the QC agent looks for mistakes in the 3D model (Alt+C)">🩺<span id="qcBadge" hidden></span></button>
       <button id="lockBtn" title="Lock things (Ctrl+Shift+L)">🔒</button>
     </div>
     <div class="group">
@@ -393,6 +627,8 @@
       <button id="exportBtn" title="Export (shot pack for AI models, GLB, JSON)">⬇ <span class="lbl">Export</span></button>
     </div>
   </header>
+  <nav id="tabs" aria-label="Open projects"></nav>
+  </div>
 
   <nav id="rail" class="panel">
     <button data-tab="board" data-modes="board"><span>⚡</span>Board</button>
@@ -419,14 +655,27 @@
       <span>✏ Editing <b id="partName"></b> · click a part</span>
       <button id="partDone" class="primary">Done <span class="k">Esc</span></button>
     </div>
+    <div id="handBanner" class="banner glass" hidden><span>✋ <b>Hand tool</b> · drag to orbit · Shift or right-drag to pan · scroll to zoom</span><button id="handOff" title="Back to the normal cursor (Tab, A or Esc)">Done <kbd>Tab</kbd></button></div>
     <div id="placeBanner" class="banner glass" hidden>
       <span>📍 Placing <b id="placeName"></b> · scroll or <kbd>[</kbd> <kbd>]</kbd> to turn · click to drop · Shift+click for another</span>
       <button id="placeCancel">Cancel <span class="k">Esc</span></button>
     </div>
     <button id="help" class="glass" title="Keyboard shortcuts">⌨ <kbd>?</kbd> shortcuts</button>
+    <div id="navBtns">
+      <button id="zoomInBtn" title="Zoom in (=) · Cmd/Ctrl + scroll or drag to zoom fast">＋</button>
+      <button id="zoomOutBtn" title="Zoom out (-)">－</button>
+      <button id="fitBtn" title="Frame everything (Z)">⤢</button>
+      <hr />
+      <button id="handBtn2" title="Hand tool: drag to change the angle (Tab) · Space + drag pans · Option/Alt + drag orbits">✋</button>
+      <button id="infoBtn" title="Info: show names of people, props and the location (I)">ⓘ</button>
+    </div>
+    <div id="navHud" class="glass" hidden><span data-nav="orbit">⌥ Option/Alt + drag · orbit</span><span data-nav="zoom">⌘/Ctrl + drag · zoom</span><span data-nav="pan">Space + drag · pan</span></div>
+    <div id="infoBar" class="glass" hidden></div>
+    <button id="inspHandle" class="glass" title="Show the inspector (properties)">⚙ Inspector</button>
     <div id="busy"><div class="glass"><span id="busyText">Building…</span> <button id="stopBtn">Stop</button></div></div>
 
     <div id="chat" class="glass">
+      <button id="chatPill" title="Open the chat (/)"><span>💬</span><span class="pillText">Describe a change or a new world…</span><kbd>/</kbd></button>
       <div id="history" hidden>
         <div class="msg agent">Describe a world or attach a location photo and I'll build it in 3D. Then add characters, lights and cameras, and keep chatting to change things ("make them sit facing each other", "add a wide and two OTS shots").</div>
         <div class="examples">
@@ -450,13 +699,14 @@
         <label><input type="checkbox" id="edit" disabled /> Edit current world</label>
         <span class="seg mini"><button data-detail="quick" title="Fast blockout">⚡ Quick</button><button data-detail="detailed" title="Bespoke parts and set dressing (slower)">▦ Detailed</button></span>
         <span id="status"></span>
+        <button id="chatPin" class="pinBtn" title="Pin the chat open (otherwise it tucks away while you work in the canvas)">📌</button>
       </div>
     </div>
   </main>
 
   <aside id="insp" class="panel">
     <section id="previewWrap">
-      <h3>📷 Camera preview <select id="previewCam" style="margin-left:auto;max-width:140px;width:auto"></select><button id="inspClose" title="Close">✕</button></h3>
+      <h3><span id="previewTitle">📷 Camera preview</span> <select id="previewCam" style="margin-left:auto;max-width:140px;width:auto"></select><button id="inspPin" class="pinBtn" title="Pin the inspector (keep it docked)">📌</button><button id="inspClose" title="Close">✕</button></h3>
       <canvas id="preview" width="532" height="300"></canvas>
       <div class="btns">
         <button id="enterCam">⛶ Enter camera view</button>
@@ -467,7 +717,7 @@
   </aside>
 </div>
 
-<div id="modal"><div class="box panel" id="modalBox"></div></div>
+<div id="modal"><div class="box panel" id="modalBox" role="dialog" aria-modal="true" aria-label="Dialog"></div></div>
 <div id="toasts" aria-live="polite"></div>
 <input type="file" id="jsonFile" accept=".json" hidden />
 

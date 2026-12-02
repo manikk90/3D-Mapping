@@ -11,12 +11,14 @@ export const SIZED_KINDS = ["room", "bridge", "wall", "fence", "road", "box", "s
 export const KINDS = [...COMPOSITE_KINDS, ...SIZED_KINDS];
 export const CHARACTER_TYPES = ["man", "woman", "youth", "child"];
 export const POSES = ["stand", "sit", "walk", "talk", "wave", "point", "crouch", "lie"];
+const CHAR_COLORS = ["#5fd35f", "#e0905a", "#5aa0e0", "#b07ae0", "#e0d05a", "#e07aa8", "#5ad0c8", "#c8c8c8"]; // same as characters.js PALETTE
 export const ASPECT_KEYS = ["16:9", "2.39:1", "4:3", "1:1", "9:16"];
-export const CAMERA_MOVES = ["static", "dolly_in", "dolly_out", "orbit_left", "orbit_right", "pan_left", "pan_right", "crane_up", "crane_down"];
+export const CAMERA_MOVES = ["static", "push_in", "dolly_in", "dolly_out", "truck_left", "truck_right", "pan_left", "pan_right", "tilt_up", "tilt_down", "crane_up", "crane_down", "orbit_left", "orbit_right", "zoom_in", "zoom_out", "crash_zoom", "dolly_zoom", "whip_pan", "handheld"];
 export const CROWD_TYPES = ["standing", "walking", "seated", "conversation", "rally", "queue", "mixed"];
 export const ACTION_TYPES = ["walk_to", "run_to", "turn_to", "face", "sit_down", "stand_up", "wave", "talk", "point", "crouch", "idle"];
 export const PART_SHAPE_NAMES = ["box", "sphere", "cylinder", "cone", "torus", "wedge"];
-export const LOCK_GROUPS = ["world", "props", "characters", "crowds", "lights", "cameras"];
+// set = the location (rooms, walls, buildings); env = sky, sun and ambient light
+export const LOCK_GROUPS = ["set", "props", "characters", "crowds", "lights", "cameras", "env"];
 export const SKIES = ["day", "sunset", "night", "overcast", "dawn", "alien"];
 export const GROUNDS = ["grass", "sand", "snow", "rock", "dirt", "asphalt", "lava", "studio", "none"];
 
@@ -68,6 +70,8 @@ function cleanJoints(j) {
   return out;
 }
 
+// Limits are generous on purpose: the editor itself can make hundreds of characters (crowd → individuals),
+// editable scatter and many lights, and every undo / reload passes through here.
 export function sanitizeWorld(raw) {
   const w = raw && typeof raw === "object" ? raw : {};
   const e = w.environment || {};
@@ -91,7 +95,7 @@ export function sanitizeWorld(raw) {
       intensity: clamp(num(e.ambient.intensity, 1), 0, 10), sky: hex(e.ambient.sky) || "#8fb4e8", ground: hex(e.ambient.ground) || "#5a4a3a",
     } : null,
   };
-  const objects = arr(w.objects, 600).filter((o) => o && KINDS.includes(o.kind)).map((o) => ({
+  const objects = arr(w.objects, 3000).filter((o) => o && KINDS.includes(o.kind)).map((o) => ({
     kind: o.kind, x: num(o.x), y: num(o.y), z: num(o.z),
     sx: num(o.sx, 1) || 1, sy: num(o.sy, 1) || 1, sz: num(o.sz, 1) || 1,
     rot_y: num(o.rot_y), color: hex(o.color), label: o.label ? str(o.label) : null,
@@ -102,28 +106,29 @@ export function sanitizeWorld(raw) {
     radius: Math.max(1, num(s.radius, 20)), min_scale: num(s.min_scale, 0.8) || 0.8, max_scale: num(s.max_scale, 1.2) || 1.2, color: hex(s.color),
   }));
   const names = new Set();
-  const characters = arr(w.characters, 40).filter(Boolean).map((c, i) => {
+  const characters = arr(w.characters, 400).filter(Boolean).map((c, i) => {
     let name = str(c.name).trim() || `Character_${i + 1}`;
     while (names.has(name)) name += "_2";
     names.add(name);
     return {
       name, type: oneOf(c.type, CHARACTER_TYPES, "man"), x: num(c.x), z: num(c.z), rot_y: num(c.rot_y),
-      pose: oneOf(c.pose, POSES, "stand"), color: hex(c.color), show_label: c.show_label !== false,
+      pose: oneOf(c.pose, POSES, "stand"), color: hex(c.color) || CHAR_COLORS[i % CHAR_COLORS.length], show_label: c.show_label !== false,
       ...(num(c.y) ? { y: num(c.y) } : {}),
       ...(c.joints && typeof c.joints === "object" ? { joints: cleanJoints(c.joints) } : {}),
       ...(Array.isArray(c.actions) && c.actions.length ? { actions: cleanActions(c.actions) } : {}),
       ...(c.locked ? { locked: true } : {}),
     };
   });
-  const cameras = arr(w.cameras, 40).filter(Boolean).map((c, i) => ({
+  const cameras = arr(w.cameras, 200).filter(Boolean).map((c, i) => ({
     name: str(c.name).trim() || `Camera_${i + 1}`, x: num(c.x), y: num(c.y, 1.6), z: num(c.z, 5),
     look_at: names.has(c.look_at) ? c.look_at : null, tx: num(c.tx), ty: num(c.ty, 1), tz: num(c.tz),
     focal_mm: clamp(num(c.focal_mm, 35), 8, 300), aspect: oneOf(c.aspect, ASPECT_KEYS, "16:9"),
     move: oneOf(c.move, CAMERA_MOVES, "static"), move_seconds: clamp(num(c.move_seconds, 4), 1, 30),
+    ...(num(c.roll) ? { roll: clamp(num(c.roll), -45, 45) } : {}),
     ...(Array.isArray(c.keys) && c.keys.length ? { keys: cleanKeys(c.keys) } : {}),
     ...(c.locked ? { locked: true } : {}),
   }));
-  const lights = arr(w.lights, 16).filter(Boolean).map((l, i) => ({
+  const lights = arr(w.lights, 64).filter(Boolean).map((l, i) => ({
     name: str(l.name).trim() || `Light_${i + 1}`,
     type: oneOf(l.type, ["point", "spot"], "point"),
     x: num(l.x), y: num(l.y, 2), z: num(l.z), color: hex(l.color) || "#ffcf8a",
@@ -134,7 +139,7 @@ export function sanitizeWorld(raw) {
     cast_shadow: Boolean(l.cast_shadow),
     ...(l.locked ? { locked: true } : {}),
   }));
-  const crowds = arr(w.crowds, 20).filter(Boolean).map((c, i) => ({
+  const crowds = arr(w.crowds, 60).filter(Boolean).map((c, i) => ({
     name: str(c.name).trim() || `Crowd_${i + 1}`, type: oneOf(c.type, CROWD_TYPES, "standing"),
     count: clamp(Math.round(num(c.count, 20)), 1, 300), cx: num(c.cx), cz: num(c.cz), radius: clamp(num(c.radius, 6), 0.5, 200),
     face_x: c.face_x === null || c.face_x === undefined ? null : num(c.face_x), face_z: c.face_z === null || c.face_z === undefined ? null : num(c.face_z),
@@ -146,7 +151,11 @@ export function sanitizeWorld(raw) {
     duration: tl.duration === null || tl.duration === undefined ? null : clamp(num(tl.duration, 8), 1, 600),
     cuts: arr(tl.cuts, 100).filter((c) => c && typeof c.camera === "string").map((c) => ({ t: Math.max(0, num(c.t)), camera: str(c.camera) })).sort((a, b) => a.t - b.t),
   };
-  const locks = Object.fromEntries(LOCK_GROUPS.map((g) => [g, Boolean(w.locks?.[g])]));
+  const L = w.locks && typeof w.locks === "object" ? w.locks : {};
+  const locks = Object.fromEntries(LOCK_GROUPS.map((g) => [g, Boolean(L[g])]));
+  locks.set = L.set === undefined ? Boolean(L.world) : Boolean(L.set);
+  locks.env = L.env === undefined ? Boolean(L.world) : Boolean(L.env); // older saves: the whole-world lock also held the sky
+  locks.init = Boolean(L.init); // the app locks the initial location in place once (see app.js lockInitialSet)
   const cam = w.camera || {};
   const s = env.size;
   const camera = { x: num(cam.x, s * 0.4), y: num(cam.y, s * 0.3), z: num(cam.z, s * 0.4), tx: num(cam.tx), ty: num(cam.ty), tz: num(cam.tz) };

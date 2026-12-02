@@ -212,11 +212,12 @@ export function describeShot({ world, entry, index, items, ctx, envRoot, w, h })
   // prompt
   const peopleText = people.length
     ? people.map((p) => `${p.name} (${TYPE_WORDS[p.type] || p.type}) ${POSE_WORDS[p.pose] || p.pose}, ${p.facing}, ${p.frame_position} of frame`).join("; ")
-    : "no people";
+    : "No people in frame";
   const dressingText = Object.entries(dressing).slice(0, 14).map(([k, n]) => (n > 1 ? `${n} ${k}s` : k)).join(", ");
   const practicalText = Object.keys(practicals).length ? `, practical lights: ${Object.entries(practicals).map(([k, n]) => (n > 1 ? `${n} ${k}s` : k)).join(", ")}` : "";
-  const moveText = entry.move !== "static" ? ` Camera move: ${entry.move.replace("_", " ")} over ${entry.move_seconds} s.` : "";
-  const prompt = `Cinematic film still. ${shotType[0].toUpperCase() + shotType.slice(1)} in ${world.title || "the scene"}. ${peopleText}. Shot on a ${entry.focal_mm}mm lens, ${angle}, ${entry.aspect} frame. Lighting: ${SKY_WORDS[env.sky] || env.sky}; ${keyText}${fillText ? "; " + fillText : ""}${practicalText}. Visible set: ${dressingText || "open space"}.${moveText} Photorealistic, natural skin texture, keep the exact composition, character positions and camera angle of the reference.`;
+  const moveText = entry.move !== "static" ? ` Camera move: ${entry.move.replace(/_/g, " ")} over ${entry.move_seconds} s.` : "";
+  const rollText = entry.roll ? ` Dutch angle, horizon tilted ${Math.abs(entry.roll)}°.` : "";
+  const prompt = `Cinematic film still. ${shotType[0].toUpperCase() + shotType.slice(1)} in ${world.title || "the scene"}. ${peopleText}. Shot on a ${entry.focal_mm}mm lens, ${angle}, ${entry.aspect} frame.${rollText} Lighting: ${SKY_WORDS[env.sky] || env.sky}; ${keyText}${fillText ? "; " + fillText : ""}${practicalText}. Visible set: ${dressingText || "open space"}.${moveText} Photorealistic, natural skin texture, keep the exact composition, character positions and camera angle of the reference.`;
   const negative = "extra people, duplicated characters, extra limbs, deformed hands, distorted faces, mannequin look, grey placeholder materials, text, watermark, logo, blurry, low detail";
 
   const hfov = R2D(2 * Math.atan(18 / entry.focal_mm));

@@ -6,7 +6,8 @@
 import { SYSTEM, FORMAT } from "./prompt.js";
 import { KINDS, POSES, CAMERA_MOVES, sanitizeWorld } from "./catalog.js";
 import { offlineWorld } from "./offline.js";
-import { PROMPT_RULES } from "./agent-prompts.js";
+import { PROMPT_RULES, REVIEW_RULES } from "./agent-prompts.js";
+import { planTask, PLAN_FORMAT, normalizePlan, offlinePlan, sceneSummary } from "./planner.js";
 
 const SAMPLE_ERRORS = {
   not_granted: "Claude access was not allowed for this page. Using the offline generator instead.",
@@ -56,6 +57,11 @@ function offlineAgent(note) {
       return sanitizeWorld(offlineWorld(prompt, { current, hasImage: Boolean(image), detail }));
     },
     writePrompt: null,
+    async review() { throw new Error("The AI review needs Claude (or a local model in ⚙ AI & MCP). The automatic checks work offline."); },
+    async plan({ text, images = [], frames = 0, current = null }) {
+      await new Promise((r) => setTimeout(r, 150));
+      return offlinePlan(text, { frames, world: current, mode: current ? "scene" : "story", imageCount: images.length });
+    },
   };
 }
 
@@ -76,6 +82,24 @@ function serverAgent(status, engine) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || res.statusText);
       return sanitizeWorld(data);
+    },
+    async plan({ text, images = [], frames = 0, current = null, model, signal }) {
+      const res = await fetch("/api/plan", {
+        method: "POST", headers: { "content-type": "application/json" }, signal,
+        body: JSON.stringify({ text, images: images.map((i) => i.dataUrl), frames, current: current ? sceneSummary(current) : null, model, engine: custom ? { type: "custom", ...engine } : null }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      return normalizePlan(data, { frames });
+    },
+    async review({ image, summary, findings, model, signal }) {
+      const res = await fetch("/api/review", {
+        method: "POST", headers: { "content-type": "application/json" }, signal,
+        body: JSON.stringify({ image: image?.dataUrl || null, summary, findings, model, engine: custom ? { type: "custom", ...engine } : null }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      return data;
     },
     async writePrompt(shot) {
       const res = await fetch("/api/prompt", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ shot, engine: custom ? { type: "custom", ...engine } : null }) });
@@ -118,6 +142,31 @@ function sampleAgent(sample) {
       } catch (e) {
         if (e?.code === "not_granted" || e?.code === "sampling_disabled") degraded = true;
         throw new Error(SAMPLE_ERRORS[e?.code] || `Claude couldn't build this (${e?.code || "error"}). Send again.`);
+      }
+    },
+    async plan({ text, images = [], frames = 0, current = null, model, signal, onProgress }) {
+      if (degraded) return offline.plan({ text, images, frames, current });
+      const task = planTask({ text, frames, imageCount: images.length, current: current ? sceneSummary(current) : null });
+      try {
+        const value = await sample.json(`${task}\n\n${PLAN_FORMAT}`, {
+          modelTier: ["default", "complex", "quick"].includes(model) ? model : "default",
+          images: images.length ? images.map((i) => i.blob).filter(Boolean) : undefined,
+          cache: false, signal, onText: ({ text: t }) => onProgress?.(t.length),
+        });
+        return normalizePlan(value, { frames });
+      } catch (e) {
+        if (e?.code === "not_granted" || e?.code === "sampling_disabled") degraded = true;
+        throw new Error(SAMPLE_ERRORS[e?.code] || `Claude couldn't plan this (${e?.code || "error"}). Send again.`);
+      }
+    },
+    async review({ image, summary, findings, model, signal }) {
+      if (degraded) return offline.review();
+      const task = `${REVIEW_RULES}\n\nSCENE SUMMARY:\n${JSON.stringify(summary).slice(0, 60000)}\n\nALREADY FOUND BY THE CHECKER:\n${findings.map((f) => "- " + f).join("\n") || "(nothing)"}`;
+      try {
+        return await sample.json(task, { modelTier: ["default", "complex", "quick"].includes(model) ? model : "default", images: image?.blob ? [image.blob] : undefined, cache: false, signal });
+      } catch (e) {
+        if (e?.code === "not_granted" || e?.code === "sampling_disabled") degraded = true;
+        throw new Error(SAMPLE_ERRORS[e?.code] || `Claude couldn't review this (${e?.code || "error"}).`);
       }
     },
     async writePrompt(shot) {

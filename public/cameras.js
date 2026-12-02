@@ -1,7 +1,7 @@
 import * as THREE from "three";
 
 export const ASPECTS = { "16:9": 16 / 9, "2.39:1": 2.39, "4:3": 4 / 3, "1:1": 1, "9:16": 9 / 16 };
-export const MOVES = ["static", "dolly_in", "dolly_out", "orbit_left", "orbit_right", "pan_left", "pan_right", "crane_up", "crane_down"];
+export const MOVES = ["static", "push_in", "dolly_in", "dolly_out", "truck_left", "truck_right", "pan_left", "pan_right", "tilt_up", "tilt_down", "crane_up", "crane_down", "orbit_left", "orbit_right", "zoom_in", "zoom_out", "crash_zoom", "dolly_zoom", "whip_pan", "handheld"];
 export const EDITOR_LAYER = 1; // camera rigs, gizmos, grid: visible in the editor, never in shots
 
 // Shot presets (labels match the camera library in the UI).
@@ -35,23 +35,48 @@ export function camPosition(entry, ctx, out = new THREE.Vector3()) {
 export function poseCamera(cam, entry, ctx, t = 0) {
   const aspect = ASPECTS[entry.aspect] || 16 / 9;
   const P = camPosition(entry, ctx), T = lookTarget(entry, ctx);
-  applyMove(entry.move, P, T, t);
+  const fx = applyMove(entry.move, P, T, t, entry.move_seconds || 4);
   cam.position.copy(P);
-  cam.fov = vfovFor(entry.focal_mm, aspect);
+  cam.fov = vfovFor(entry.focal_mm * fx.zoom, aspect);
   cam.aspect = aspect;
-  cam.near = 0.05;
+  cam.near = THREE.MathUtils.clamp(P.distanceTo(T) * 0.004, 0.02, 1); // a near plane scaled to the shot keeps depth precision (no flicker)
   cam.far = Math.max(500, ctx.size * 20);
+  cam.up.set(0, 1, 0);
   cam.lookAt(T);
+  const roll = (entry.roll || 0) + fx.roll;
+  if (roll) cam.rotateZ(THREE.MathUtils.degToRad(roll));
   cam.updateProjectionMatrix();
   return cam;
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
-export function applyMove(move, P, T, t) {
-  if (!move || move === "static" || t === 0) return;
+const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const wobble = (s, a, b, c) => Math.sin(s * a) * 0.6 + Math.sin(s * b + 1.3) * 0.3 + Math.sin(s * c + 2.1) * 0.1;
+// Moves P (camera) and T (target) in place for normalized time t; returns lens zoom and roll.
+export function applyMove(move, P, T, t, seconds = 4) {
+  const fx = { zoom: 1, roll: 0 };
+  if (!move || move === "static" || t === 0) return fx;
   const d = T.clone().sub(P);
+  const right = new THREE.Vector3().crossVectors(d, UP).normalize();
   switch (move) {
+    case "push_in": P.addScaledVector(d, 0.18 * t); break;
     case "dolly_in": P.addScaledVector(d, 0.35 * t); break;
+    case "truck_left":
+    case "truck_right": { const s = (move === "truck_left" ? -1 : 1) * 1.4 * t; P.addScaledVector(right, s); T.addScaledVector(right, s); break; }
+    case "tilt_up":
+    case "tilt_down": { const a = THREE.MathUtils.degToRad(22) * t * (move === "tilt_up" ? 1 : -1); T.sub(P).applyAxisAngle(right, a).add(P); break; }
+    case "zoom_in": fx.zoom = 1 + 0.9 * t; break;
+    case "zoom_out": fx.zoom = 1 - 0.45 * t; break;
+    case "crash_zoom": fx.zoom = 1 + 1.8 * (1 - Math.pow(1 - Math.min(1, t / 0.22), 3)); break;
+    case "dolly_zoom": P.addScaledVector(d, 0.45 * t); fx.zoom = 1 - 0.45 * t; break;
+    case "whip_pan": { const a = -THREE.MathUtils.degToRad(75) * easeInOut(t); T.sub(P).applyAxisAngle(UP, a).add(P); break; }
+    case "handheld": {
+      const s = t * seconds;
+      P.addScaledVector(right, 0.025 * wobble(s, 2.1, 5.3, 11)).add(new THREE.Vector3(0, 0.02 * wobble(s, 1.7, 4.1, 9.7), 0));
+      T.addScaledVector(right, 0.03 * wobble(s + 7, 1.3, 3.7, 8.9)).add(new THREE.Vector3(0, 0.025 * wobble(s + 3, 1.9, 4.6, 10.3), 0));
+      fx.roll = 0.7 * wobble(s + 11, 1.1, 2.9, 6.3);
+      break;
+    }
     case "dolly_out": P.addScaledVector(d, -0.35 * t); break;
     case "orbit_left":
     case "orbit_right": {
@@ -68,6 +93,7 @@ export function applyMove(move, P, T, t) {
     case "crane_up": P.y += 1.5 * t; T.y += 0.4 * t; break;
     case "crane_down": P.y -= Math.min(1.2, P.y - 0.3) * t; T.y -= 0.3 * t; break;
   }
+  return fx;
 }
 
 // Small camera model + frustum outline shown in the editor viewport.
@@ -93,6 +119,7 @@ export function buildRig(entry, ctx, selected = false) {
   g.position.copy(camPosition(entry, ctx));
   g.lookAt(lookTarget(entry, ctx)); // Object3D.lookAt points +Z at target; flip so -Z (lens) faces it
   g.rotateY(Math.PI);
+  if (entry.roll) g.rotateZ(THREE.MathUtils.degToRad(entry.roll));
   g.traverse((o) => o.layers.set(EDITOR_LAYER));
   return g;
 }

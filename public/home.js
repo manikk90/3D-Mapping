@@ -25,6 +25,8 @@ export function initHome(app) {
           h("div", {}, h("h1", {}, "🎬 ", h("b", {}, "World Builder")), h("p", { className: "note" }, "A previs studio: build a world from words or a photo, block it, light it, shoot it.")),
           h("div", { className: "inline" },
             h("button", { onclick: () => settings() }, "⚙ AI & MCP"),
+            h("button", { title: "Deleted projects stay here for 30 days", onclick: () => app.openTrash() }, "🗑 Trash"),
+            h("button", { title: "Download every project, its history and the Trash as one file", onclick: () => app.downloadBackup() }, "⬇ Backup"),
             h("button", { onclick: () => app.openShortcuts() }, "⌨ Shortcuts"),
             w.title ? h("button", { className: "primary", onclick: () => openMode(app.ui.mode === "home" ? "previs" : app.ui.mode) }, "Back to “" + w.title.slice(0, 28) + "” →") : null)),
         h("div", { className: "sub" }, w.title ? `Continue “${w.title}” in…` : "Start in…"),
@@ -36,9 +38,9 @@ export function initHome(app) {
           h("div", { className: "projGrid" }, projects.slice(0, 12).map((p) => projectCard(p)))) : null,
         h("div", { className: "sub" }, "New from a template"),
         h("div", { className: "tplGrid" },
-          h("button", { className: "card", onclick: () => { app.newProject(template("studio"), "previs"); } }, h("span", { className: "ico" }, "＋"), "Blank studio"),
-          ...TEMPLATE_LIST.filter((t) => t[0] !== "studio").map(([id, icon, label]) => h("button", { className: "card", onclick: () => app.newProject(template(id), "previs") }, h("span", { className: "ico" }, icon), label)),
-          h("button", { className: "card", onclick: () => { app.newProject(template("studio"), "board"); } }, h("span", { className: "ico" }, "⚡"), "From text / photo")),
+          h("button", { className: "card", onclick: () => { app.tabs.newBlank("previs"); } }, h("span", { className: "ico" }, "＋"), "Blank studio"),
+          ...TEMPLATE_LIST.filter((t) => t[0] !== "studio").map(([id, icon, label]) => h("button", { className: "card", onclick: () => app.tabs.openNew(template(id), "previs") }, h("span", { className: "ico" }, icon), label)),
+          h("button", { className: "card", onclick: () => { app.tabs.openNew(template("studio"), "board"); } }, h("span", { className: "ico" }, "⚡"), "From text / photo")),
       ));
     document.body.append(el);
     document.body.classList.add("homeOpen");
@@ -46,8 +48,8 @@ export function initHome(app) {
   function projectCard(p) {
     const del = h("button", { className: "link danger", onclick: (e) => {
       e.stopPropagation();
-      if (del.dataset.armed) { removeProject(p.id); if (app.ui.project === p.id) app.ui.project = null; show(); return; }
-      del.dataset.armed = "1"; del.textContent = "Delete?"; setTimeout(() => { del.dataset.armed = ""; del.textContent = "🗑"; }, 2500);
+      if (del.dataset.armed) { app.trashProjectById(p.id).then(() => show()); return; }
+      del.dataset.armed = "1"; del.textContent = "To Trash?"; setTimeout(() => { del.dataset.armed = ""; del.textContent = "🗑"; }, 4000);
     } }, "🗑");
     return h("div", { className: "projCard glass" + (app.ui.project === p.id ? " current" : ""), onclick: () => open(p) },
       p.thumb ? h("img", { src: p.thumb, alt: "" }) : h("div", { className: "projNoThumb" }, "🎬"),
@@ -56,10 +58,9 @@ export function initHome(app) {
         h("button", { className: "link", title: "Duplicate", onclick: (e) => { e.stopPropagation(); duplicateProject(p.id); show(); } }, "⧉"), del));
   }
   function open(p) {
-    const w = loadProject(p.id);
-    if (!w) { app.notify({ title: "Couldn't open that project", body: "Its data is missing from this browser.", kind: "err" }); return; }
+    if (!loadProject(p.id)) { app.notify({ title: "Couldn't open that project", body: "Its data is missing from this browser.", kind: "err" }); return; }
     hide();
-    app.openWorld(p.id, w, p.mode || "previs");
+    app.tabs.open(p.id); // opens in a tab next to the ones already open
   }
   function hide() { el?.remove(); el = null; document.body.classList.remove("homeOpen"); }
 
@@ -102,6 +103,7 @@ export function initHome(app) {
           app.toggleField("Hover to select (H)", () => ui.hoverSelect, (v) => { ui.hoverSelect = v; app.saveUI(); }),
           h("div", { className: "btns" }, h("button", { onclick: () => { resetTips(); app.notify({ title: "Tips reset", body: "You'll see each tip again.", ms: 2500 }); } }, "Show all tips again"))),
         mcpSection(env),
+        chatgptSection(env),
         h("div", { className: "btns", style: "justify-content:flex-end" }, h("button", { onclick: app.closeModal }, "Cancel"), h("button", { className: "primary", onclick: () => {
           ui.engine = { ...eng }; app.saveUI(); app.applyAgent(); app.closeModal();
           app.notify({ title: "AI engine updated", body: app.agent.note || (app.agent.mode === "sample" ? "Claude in claude.ai." : "Claude API."), ms: 3000 });
@@ -120,7 +122,7 @@ export function initHome(app) {
     "world-builder": {
       "command": "node",
       "args": ["/path/to/world-builder/mcp-server.mjs"],
-      "env": { "WB_URL": "http://localhost:5173" }
+      "env": { "WB_URL": "http://127.0.0.1:5173" }
     }
   }
 }`;
@@ -132,7 +134,42 @@ export function initHome(app) {
         h("li", {}, "Start the app: ", h("code", {}, "npm start"), " and keep http://localhost:5173 open."),
         h("li", {}, "Claude Code: ", h("code", {}, "claude mcp add world-builder -- node /path/to/world-builder/mcp-server.mjs"), " ", copy("claude mcp add world-builder -- node /path/to/world-builder/mcp-server.mjs")),
         h("li", {}, "Claude Desktop / Cursor / other clients: add this to the MCP config ", copy(snippet), h("pre", {}, snippet))),
-      h("div", { className: "note" }, "Tools: get_scene · set_scene · build_world · add_object · add_character · add_crowd · add_light · add_camera · update_item · remove_item · animate_character · set_lock · list_shots · render_shot · render_board."));
+      h("div", { className: "note" }, "Tools: plan_board · set_board_plan · storyboard · world_format · board_plan_format · get_scene · set_scene · build_world · add_object · add_character · add_crowd · add_light · add_camera · update_item · remove_item · animate_character · set_lock · check_scene · list_shots · render_shot · render_board."));
+  }
+
+  // ChatGPT (developer mode) and other web AI apps: remote MCP over a tunnel, with a one-click login.
+  function chatgptSection(env) {
+    const head = [h("div", { className: "sub" }, "ChatGPT & web AI apps (remote MCP)"),
+      h("p", { className: "note" }, "ChatGPT (developer mode) and other web AI apps can drive World Builder through a tunnel, with a one-click login. They can plan boards, build scenes and render shots, and ChatGPT can turn rendered frames into images in the same chat.")];
+    const post = (u) => fetch(u, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).then((r) => r.json());
+    const copyBtn = (t) => h("button", { className: "link", onclick: async (e) => { try { await navigator.clipboard.writeText(t); e.target.textContent = "Copied"; } catch { e.target.textContent = "Select and copy"; } } }, "Copy");
+    if (env.host !== "server") {
+      const setup = "git clone https://github.com/manikk90/3D-Mapping.git\ncd 3D-Mapping\nnpm install\nnpm start";
+      return h("section", {}, ...head,
+        h("div", { className: "callout" }, "🔐 The ChatGPT login lives in the local app, not on this claude.ai page. ChatGPT connects to World Builder over the internet, so it needs a small server running on your computer, and this page has none."),
+        h("ol", { className: "steps" },
+          h("li", {}, "Get and start the local app ", copyBtn(setup), h("pre", {}, setup)),
+          h("li", {}, "In a second terminal: ", h("code", {}, "npm run tunnel"), " ", copyBtn("npm run tunnel"), " (prints an https address)"),
+          h("li", {}, "Open http://localhost:5173 → ⚙ AI & MCP → “ChatGPT & web AI apps”: it shows your connector URL, a login code and the connection status."),
+          h("li", {}, "In ChatGPT: Settings → Apps & Connectors → Advanced → Developer mode → Create → paste the URL, Authentication: OAuth. Then click Allow in World Builder.")));
+    }
+    const box = h("div", { className: "remoteBox" }, h("span", { className: "note" }, "checking…"));
+    const draw = (st) => {
+      const url = st.public_url || "https://YOUR-TUNNEL-ADDRESS/mcp";
+      const active = st.clients.filter((c) => c.active);
+      box.replaceChildren(
+        h("div", { className: active.length ? "remoteOk" : "note" }, active.length ? `✅ Connected: ${[...new Set(active.map((c) => c.name))].join(", ")}${st.last_call ? ` · last call ${ago(st.last_call)}` : ""} · ${st.calls} calls this session` : "Not connected yet."),
+        h("ol", { className: "steps" },
+          h("li", {}, "Keep this tab open, then start a tunnel in a second terminal: ", h("code", {}, "npm run tunnel"), " (Cloudflare, no account) or ", h("code", {}, "ngrok http 5173"), ". It prints an https address."),
+          h("li", {}, "Connector URL: ", h("code", {}, url), " ", copyBtn(url), st.public_url ? null : h("span", { className: "note" }, " (use your tunnel's address; it shows up here once the tunnel is used)")),
+          h("li", {}, "In ChatGPT: Settings → Apps & Connectors → Advanced → turn on Developer mode → Create → paste the URL → Authentication: OAuth → Create."),
+          h("li", {}, "A login page opens. Click Allow here in World Builder, or type this code: ", h("b", { className: "pairCode" }, st.pairing_code.replace(/(\d{3})(\d{3})/, "$1 $2")), " ", h("button", { className: "link", onclick: () => post("/api/remote/new-code").then(draw) }, "New code"))),
+        h("div", { className: "btns" }, h("button", { onclick: () => fetch("/api/remote/status").then((r) => r.json()).then(draw) }, "↻ Refresh"),
+          st.clients.length ? h("button", { className: "danger", onclick: () => post("/api/remote/revoke").then(draw) }, "Disconnect all AI apps") : null),
+        h("div", { className: "note" }, "Only the MCP endpoint and its login are reachable through the tunnel; the editor, its APIs and your keys stay on this computer. Stop the tunnel when you're done."));
+    };
+    fetch("/api/remote/status").then((r) => r.json()).then(draw).catch(() => box.replaceChildren(h("div", { className: "note" }, "Remote MCP isn't available: update and restart the local server.")));
+    return h("section", {}, ...head, box);
   }
 
   return { show, hide, settings, get open() { return Boolean(el); } };

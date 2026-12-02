@@ -25,7 +25,8 @@ export function buildLight(entry, ctx, selected = false) {
   light.castShadow = Boolean(entry.cast_shadow);
   if (light.castShadow) {
     light.shadow.mapSize.set(1024, 1024);
-    light.shadow.bias = -0.001;
+    light.shadow.bias = -0.0008;
+    light.shadow.normalBias = 0.02; // no shadow acne on walls and floors
     light.shadow.camera.near = 0.1;
   }
   g.add(light);
