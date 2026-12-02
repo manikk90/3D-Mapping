@@ -24,6 +24,7 @@ import { initVideo } from "./video.js";
 import { initBoard } from "./board.js";
 import { initHome } from "./home.js";
 import { initTabs } from "./tabs.js";
+import { createNavGizmo } from "./navgizmo.js";
 import { initBridge } from "./bridge.js";
 import { sanitizeWorld } from "./catalog.js";
 import { LIB, CATS, COVERAGE, entry as libEntry, label as libLabel } from "./shotlib.js";
@@ -78,6 +79,10 @@ let activeCam = viewCam;
 
 const orbit = new OrbitControls(viewCam, renderer.domElement);
 orbit.enableDamping = true;
+orbit.dampingFactor = 0.14;       // snappy but smooth (the default 0.05 feels floaty and laggy)
+orbit.rotateSpeed = 0.85;
+orbit.zoomToCursor = true;        // scroll zooms toward what you point at
+orbit.minDistance = 0.25;
 orbit.maxPolarAngle = Math.PI * 0.495;
 const fly = new PointerLockControls(viewCam, document.body);
 
@@ -93,16 +98,8 @@ selBox.layers.set(EDITOR_LAYER);
 selBox.visible = false;
 scene.add(selBox);
 
-// orientation gizmo (top-right of the viewport)
-const axesScene = new THREE.Scene();
-const axesCam = new THREE.OrthographicCamera(-1.6, 1.6, 1.6, -1.6, 0.1, 10);
-for (const [dir, color] of [[[1, 0, 0], "#ff5a5a"], [[0, 1, 0], "#6ee06e"], [[0, 0, 1], "#5a8cff"]]) {
-  const v = new THREE.Vector3(...dir);
-  axesScene.add(new THREE.ArrowHelper(v, new THREE.Vector3(), 1, color, 0.32, 0.2));
-  const s = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 8), new THREE.MeshBasicMaterial({ color }));
-  s.position.copy(v);
-  axesScene.add(s);
-}
+// navigation gizmo (top-right of the viewport): labelled X / Y / Z, click to look along an axis, drag to orbit
+let navGizmo = null; // created once the stage exists (below)
 
 // ---------- state ----------
 let world = null;
@@ -232,7 +229,7 @@ function setWorld(w, { keepCamera = false, resetHistory = true } = {}) {
   if (grid) scene.remove(grid);
   grid = new THREE.GridHelper(size, Math.min(200, Math.round(size)), 0x555a66, 0x3a3e46);
   grid.material.transparent = true; grid.material.opacity = 0.35;
-  grid.position.y = 0.01;
+  grid.position.y = 0.002; // under room floors (top 4.5 mm), just above bare ground
   grid.layers.set(EDITOR_LAYER);
   grid.visible = ui.grid && ["studio", "none"].includes(world.environment.ground);
   scene.add(grid);
@@ -529,7 +526,7 @@ tc.addEventListener("mouseUp", () => {
 const ray = new THREE.Raycaster();
 ray.layers.enableAll();
 let downAt = null;
-renderer.domElement.addEventListener("pointerdown", (e) => { downAt = [e.clientX, e.clientY, tc.axis]; });
+renderer.domElement.addEventListener("pointerdown", (e) => { downAt = hand ? null : [e.clientX, e.clientY, tc.axis]; });
 function pickAt(e) {
   const rect = renderer.domElement.getBoundingClientRect();
   const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
@@ -677,7 +674,7 @@ function settleCharacter(it, owner) {
 }
 
 stageEl.addEventListener("pointermove", (e) => {
-  if (e.pointerType === "touch" || mode !== "orbit" || shotView) return;
+  if (e.pointerType === "touch" || mode !== "orbit" || shotView || hand) return;
   if (placing) { followPlacing(e); return; }
   const ray = rayFrom(e);
   if (false) {
@@ -736,7 +733,7 @@ function followPlacing(e) {
 
 // capture phase: runs before OrbitControls / TransformControls see the press
 stageEl.addEventListener("pointerdown", (e) => {
-  if (e.target !== renderer.domElement || e.button !== 0 || mode !== "orbit" || shotView) return;
+  if (e.target !== renderer.domElement || e.button !== 0 || mode !== "orbit" || shotView || hand) return;
   if (placing) {
     e.stopPropagation();
     finishPlacing(e.shiftKey);
@@ -1011,9 +1008,31 @@ function makeAllScatterEditable() {
 const keys = new Set();
 const typing = () => ["TEXTAREA", "INPUT", "SELECT"].includes(document.activeElement?.tagName);
 // Every shortcut is an action (rebindable in ⌨ Shortcuts); "when" keeps keys relevant to what you're doing.
-const ctxNow = () => ({ sel: Boolean(selected), part: Boolean(partMode), selPart: Boolean(selPart), placing: Boolean(placing), shot: Boolean(shotView), video: ui.mode === "video", board: ui.mode === "board", flying: mode === "fly" && fly.isLocked });
+const ctxNow = () => ({ hand, sel: Boolean(selected), part: Boolean(partMode), selPart: Boolean(selPart), placing: Boolean(placing), shot: Boolean(shotView), video: ui.mode === "video", board: ui.mode === "board", flying: mode === "fly" && fly.isLocked });
 // A: drop every tool and go back to the plain cursor and the 3D view.
+// ✋ Hand tool (Tab): every drag orbits the view, Shift / right-drag pans, scroll zooms; nothing gets selected or moved.
+let hand = false;
+function setHand(on) {
+  on = Boolean(on);
+  if (on === hand) return;
+  hand = on;
+  if (on) {
+    if (placing) cancelPlacing();
+    if (shotView) exitShotView();
+    if (mode === "fly") setMode("orbit");
+    tc.detach();
+    hoverBox.visible = false; showTip("");
+    clearTimeout(hoverTimer); hoverItem = null;
+  } else if (selected && !isLocked(selected) && !partMode && !shotView) tc.attach(selected.obj);
+  renderer.domElement.style.cursor = on ? "grab" : "";
+  $("#handBtn").classList.toggle("on", on);
+  $("#handBanner").hidden = !on;
+  orbit.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
+}
+renderer.domElement.addEventListener("pointerdown", () => { if (hand) renderer.domElement.style.cursor = "grabbing"; });
+addEventListener("pointerup", () => { if (hand) renderer.domElement.style.cursor = "grab"; });
 function normalCursor() {
+  setHand(false);
   closePicker();
   if ($("#modal").classList.contains("show")) closeModal();
   if (document.getElementById("lockMenu")) closeLockMenu();
@@ -1033,6 +1052,7 @@ function normalCursor() {
 const editable = (c) => c.sel && !c.part && !c.shot;
 function escapeChain() {
   if (closePicker()) return;
+  if (hand) return setHand(false);
   if ($("#modal").classList.contains("show")) return closeModal();
   if (document.getElementById("lockMenu")) return closeLockMenu();
   if (placing) return cancelPlacing();
@@ -1054,6 +1074,7 @@ const ACTIONS = [
   { id: "shortcuts", label: "Show shortcuts", group: "General", key: "Shift+Slash", run: () => openShortcuts() },
   { id: "escape", label: "Back out / deselect", group: "General", key: "Escape", run: escapeChain },
   { id: "normal", label: "Normal cursor: drop every tool, back to the 3D view", group: "General", key: "KeyA", when: (c) => !c.flying, run: normalCursor },
+  { id: "hand", label: "Hand tool: drag to change the view angle (Tab again to leave)", group: "View", key: "Tab", run: () => setHand(!hand) },
   { id: "history", label: "Version history", group: "General", key: "Alt+KeyH", run: () => openHistory() },
   { id: "newTab", label: "New project in a new tab", group: "Tabs", key: "Alt+KeyT", run: () => tabs.newBlank() },
   { id: "openTab", label: "Open a project in a tab (＋ menu)", group: "Tabs", key: "Alt+KeyO", run: () => tabs.plusMenu() },
@@ -1160,6 +1181,7 @@ function updateMovement(dt) {
 }
 
 function setMode(m) {
+  if (m === "fly" && hand) setHand(false);
   mode = m;
   $("#modeBtn").replaceChildren(m === "orbit" ? "🛰 " : "🕊 ", h("span", { className: "lbl" }, m === "orbit" ? "Orbit" : "Fly"));
   $("#modeBtn").classList.toggle("on", m === "fly");
@@ -1177,6 +1199,10 @@ renderer.domElement.addEventListener("click", () => {
   try { const p = document.body.requestPointerLock?.(); p?.catch?.(() => say("agent", "Mouse-look is blocked here. Use WASD + Space/C to fly, or switch back to Orbit (F).")); } catch {}
 });
 $("#modeBtn").onclick = () => !shotView && setMode(mode === "orbit" ? "fly" : "orbit");
+$("#handBtn").onclick = () => setHand(!hand);
+$("#handOff").onclick = () => setHand(false);
+navGizmo = createNavGizmo({ host: stageEl, camera: viewCam, controls: orbit, enabled: () => mode === "orbit" && !shotView && !playing,
+  onView: (name) => notify({ title: "🧭 " + name, body: "Double-click the gizmo for the ¾ view; drag it to orbit.", ms: 1400, tip: null }) });
 
 
 function setView(v) {
@@ -2612,11 +2638,19 @@ function onStageResize() {
 }
 new ResizeObserver(onStageResize).observe(stageEl);
 
+// Near plane follows the zoom: a tiny fixed near plane with a far plane in the thousands wastes depth
+// precision and makes floors, rugs and grid lines flicker (z-fighting).
+function fitDepthRange() {
+  const dist = mode === "orbit" ? viewCam.position.distanceTo(orbit.target) : Math.max(1, viewCam.position.y - heightAt(viewCam.position.x, viewCam.position.z));
+  const near = THREE.MathUtils.clamp(dist * 0.004, 0.02, 4);
+  if (Math.abs(viewCam.near - near) / near > 0.12) { viewCam.near = near; viewCam.updateProjectionMatrix(); }
+}
 function renderFrame() {
   const [W, H] = stageSize();
   renderer.setScissorTest(false);
   renderer.setViewport(0, 0, W, H);
   if (shotView) {
+    navGizmo?.setVisible(false);
     const aspect = ASPECTS[shotView.entry.aspect] || 16 / 9;
     renderer.setClearColor(0x050608, 1);
     renderer.clear();
@@ -2637,17 +2671,8 @@ function renderFrame() {
   renderer.clear();
   renderer.render(scene, viewCam);
   labelRenderer.render(scene, viewCam);
-  // orientation gizmo, top-right of the free viewport
-  const gs = 64, gx = W - gs - 10, gy = partMode ? 52 : 10;
-  axesCam.position.set(0, 0, 4).applyQuaternion(viewCam.quaternion);
-  axesCam.quaternion.copy(viewCam.quaternion);
-  renderer.setScissorTest(true);
-  renderer.setScissor(gx, H - gy - gs, gs, gs);
-  renderer.setViewport(gx, H - gy - gs, gs, gs);
-  renderer.clearDepth();
-  renderer.render(axesScene, axesCam);
-  renderer.setScissorTest(false);
-  renderer.setViewport(0, 0, W, H);
+  navGizmo?.setVisible(true);
+  navGizmo?.setTop(partMode ? 52 : 10);
 }
 
 const clock = new THREE.Clock();
@@ -2662,7 +2687,14 @@ renderer.setAnimationLoop(() => {
     const t = playT();
     poseCamera(shotCam, playing.item.entry, camCtx(), t);
     if (t >= 1) { playing = null; poseCamera(shotCam, shotView.entry, camCtx()); orbit.target.copy(lookTarget(shotView.entry, camCtx())); }
-  } else if (mode === "orbit") orbit.update();
+  } else if (mode === "orbit") {
+    navGizmo?.update(dt);
+    orbit.update();
+    // never orbit under the ground / floor
+    const gh = heightAt(viewCam.position.x, viewCam.position.z);
+    if (viewCam.position.y < gh + 0.12) { viewCam.position.y = gh + 0.12; viewCam.lookAt(orbit.target); }
+  }
+  fitDepthRange();
   renderFrame();
   if (frame++ % 3 === 0) renderPreview();
 });

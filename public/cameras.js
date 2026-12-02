@@ -39,7 +39,7 @@ export function poseCamera(cam, entry, ctx, t = 0) {
   cam.position.copy(P);
   cam.fov = vfovFor(entry.focal_mm * fx.zoom, aspect);
   cam.aspect = aspect;
-  cam.near = 0.05;
+  cam.near = THREE.MathUtils.clamp(P.distanceTo(T) * 0.004, 0.02, 1); // a near plane scaled to the shot keeps depth precision (no flicker)
   cam.far = Math.max(500, ctx.size * 20);
   cam.up.set(0, 1, 0);
   cam.lookAt(T);

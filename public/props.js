@@ -99,7 +99,8 @@ export function buildRoom(o, { mat, mesh }) {
   const g = new THREE.Group();
   const tex = tileTexture();
   tex.repeat.set(w / 0.6, d / 0.6);
-  const floor = mesh(new THREE.BoxGeometry(w, 0.04, d), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.8 }), 0, 0.02, 0);
+  // a thin slab just above the ground: thick floors hid rugs and sank feet, and a floor flush with the ground flickers
+  const floor = mesh(new THREE.BoxGeometry(w, 0.006, d), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.8 }), 0, 0.0015, 0);
   floor.castShadow = false;
   g.add(floor);
   g.add(mesh(new THREE.BoxGeometry(w + 2 * t, h, t), wall, 0, h / 2, -d / 2 - t / 2));
