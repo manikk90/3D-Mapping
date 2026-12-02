@@ -17,7 +17,8 @@ export const CAMERA_MOVES = ["static", "push_in", "dolly_in", "dolly_out", "truc
 export const CROWD_TYPES = ["standing", "walking", "seated", "conversation", "rally", "queue", "mixed"];
 export const ACTION_TYPES = ["walk_to", "run_to", "turn_to", "face", "sit_down", "stand_up", "wave", "talk", "point", "crouch", "idle"];
 export const PART_SHAPE_NAMES = ["box", "sphere", "cylinder", "cone", "torus", "wedge"];
-export const LOCK_GROUPS = ["world", "props", "characters", "crowds", "lights", "cameras"];
+// set = the location (rooms, walls, buildings); env = sky, sun and ambient light
+export const LOCK_GROUPS = ["set", "props", "characters", "crowds", "lights", "cameras", "env"];
 export const SKIES = ["day", "sunset", "night", "overcast", "dawn", "alien"];
 export const GROUNDS = ["grass", "sand", "snow", "rock", "dirt", "asphalt", "lava", "studio", "none"];
 
@@ -148,7 +149,11 @@ export function sanitizeWorld(raw) {
     duration: tl.duration === null || tl.duration === undefined ? null : clamp(num(tl.duration, 8), 1, 600),
     cuts: arr(tl.cuts, 100).filter((c) => c && typeof c.camera === "string").map((c) => ({ t: Math.max(0, num(c.t)), camera: str(c.camera) })).sort((a, b) => a.t - b.t),
   };
-  const locks = Object.fromEntries(LOCK_GROUPS.map((g) => [g, Boolean(w.locks?.[g])]));
+  const L = w.locks && typeof w.locks === "object" ? w.locks : {};
+  const locks = Object.fromEntries(LOCK_GROUPS.map((g) => [g, Boolean(L[g])]));
+  locks.set = L.set === undefined ? Boolean(L.world) : Boolean(L.set);
+  locks.env = L.env === undefined ? Boolean(L.world) : Boolean(L.env); // older saves: the whole-world lock also held the sky
+  locks.init = Boolean(L.init); // the app locks the initial location in place once (see app.js lockInitialSet)
   const cam = w.camera || {};
   const s = env.size;
   const camera = { x: num(cam.x, s * 0.4), y: num(cam.y, s * 0.3), z: num(cam.z, s * 0.4), tx: num(cam.tx), ty: num(cam.ty), tz: num(cam.tz) };

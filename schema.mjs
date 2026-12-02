@@ -175,3 +175,13 @@ export const PlanSchema = z.object({
   })),
 });
 
+
+// AI scene review (🩺 Scene check → Ask AI)
+export const ReviewSchema = z.object({
+  suggestions: z.array(z.object({
+    title: z.string(),
+    detail: z.string(),
+    severity: z.enum(["high", "med", "low"]),
+    items: z.array(z.string()),
+  })),
+});

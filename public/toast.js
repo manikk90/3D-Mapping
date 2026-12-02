@@ -8,7 +8,7 @@ export function resetTips() { off = new Set(); try { localStorage.removeItem(KEY
 
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 
-export function notify({ title, body = "", keys = [], tip = null, ms = 6000, kind = "info" }) {
+export function notify({ title, body = "", keys = [], tip = null, ms = 6000, kind = "info", actions = [] }) {
   if (tip && (!enabled || off.has(tip))) return;
   const host = document.getElementById("toasts");
   if (!host) return;
@@ -25,16 +25,22 @@ export function notify({ title, body = "", keys = [], tip = null, ms = 6000, kin
     for (const [k, label] of keys) { const s = el("span"); s.append(el("kbd", null, k), document.createTextNode(" " + label)); row.append(s); }
     t.append(row);
   }
-  const actions = el("div", "toastActions");
+  const bar = el("div", "toastActions");
+  // optional action buttons: [[label, fn], …]
+  for (const [label, fn] of actions) {
+    const b = el("button", "toastDo", label);
+    b.onclick = () => { t.remove(); fn(); };
+    bar.append(b);
+  }
   if (tip) {
     const never = el("button", "link", "Don't show again");
     never.onclick = () => { off.add(tip); try { localStorage.setItem(KEY, JSON.stringify([...off])); } catch {} ; t.remove(); };
-    actions.append(never);
+    bar.append(never);
   }
   const close = el("button", "link", "Close");
   close.onclick = () => t.remove();
-  actions.append(close);
-  t.append(actions);
+  bar.append(close);
+  t.append(bar);
   host.append(t);
   while (host.children.length > 3) host.firstChild.remove();
   let timer = setTimeout(() => t.remove(), ms);

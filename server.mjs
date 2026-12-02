@@ -4,7 +4,7 @@ import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
-import { WorldSchema, PlanSchema, KINDS, normalizeWorld } from "./schema.mjs";
+import { WorldSchema, PlanSchema, KINDS, normalizeWorld, ReviewSchema } from "./schema.mjs";
 import { planTask, PLAN_FORMAT, normalizePlan, offlinePlan } from "./public/planner.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -12,7 +12,7 @@ import { registerTools, SERVER_INFO, INSTRUCTIONS } from "./mcp-tools.mjs";
 import { createRemote } from "./remote.mjs";
 import { offlineWorld } from "./public/offline.js";
 import { SYSTEM, FORMAT } from "./public/prompt.js";
-import { PROMPT_RULES } from "./public/agent-prompts.js";
+import { PROMPT_RULES, REVIEW_RULES } from "./public/agent-prompts.js";
 import { KINDS as ALL_KINDS, POSES, CAMERA_MOVES } from "./public/catalog.js";
 
 const PORT = Number(process.env.PORT || 5173);
@@ -145,6 +145,27 @@ async function planBoard({ text, images = [], frames = 0, current = null, model,
   return normalizePlan(JSON.parse(msg.content.filter((b) => b.type === "text").map((b) => b.text).join("")), { frames });
 }
 
+// ---------- 🩺 AI scene review: screenshot + scene summary → suggestions ----------
+async function reviewScene({ image, summary, findings = [], model, engine }) {
+  const task = `${REVIEW_RULES}\n\nSCENE SUMMARY:\n${JSON.stringify(summary).slice(0, 60000)}\n\nALREADY FOUND BY THE CHECKER:\n${findings.slice(0, 40).map((f) => "- " + f).join("\n") || "(nothing)"}`;
+  if (engine?.type === "custom") {
+    const user = [...(image ? [{ type: "image_url", image_url: { url: image } }] : []), { type: "text", text: task }];
+    return looseJson(await customChat(engine, [{ role: "user", content: image ? user : task }], { json: true }));
+  }
+  if (!client) throw fail(400, "The AI review needs Claude: set ANTHROPIC_API_KEY on the server, or pick a local model in ⚙ AI & MCP. The automatic checks above work offline.");
+  const content = [];
+  if (image) { const { mediaType, data } = parseImage(image); content.push({ type: "image", source: { type: "base64", media_type: mediaType, data } }); }
+  content.push({ type: "text", text: task });
+  const stream = client.beta.messages.stream({
+    model, max_tokens: 8000, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default",
+    output_config: { effort: EFFORT, format: zodOutputFormat(ReviewSchema) },
+    messages: [{ role: "user", content }],
+  });
+  const msg = await stream.finalMessage();
+  if (msg.stop_reason === "refusal") throw new Error("The model declined this request.");
+  return JSON.parse(msg.content.filter((b) => b.type === "text").map((b) => b.text).join(""));
+}
+
 // ---------- MCP bridge: the MCP server forwards tool calls to the open browser tab ----------
 const bridge = { clients: new Set(), pending: new Map(), seq: 0, calls: 0 };
 function bridgeSend(cmd, args) {
@@ -220,6 +241,11 @@ const server = http.createServer(async (req, res) => {
       const plan = await planBoard({ text: String(text || ""), images, frames: Number(frames) || 0, current, model: MODELS.includes(model) ? model : DEFAULT_MODEL, engine });
       console.log(`[plan] ${((Date.now() - t0) / 1000).toFixed(1)}s scenes=${plan.scenes.length} frames=${plan.frames.length}${(images || []).length ? " +" + images.length + " images" : ""}`);
       return send(res, 200, plan);
+    }
+    if (req.method === "POST" && url === "/api/review") {
+      const { image, summary, findings, model, engine } = await readBody(req);
+      const out = await reviewScene({ image: typeof image === "string" ? image : null, summary, findings: Array.isArray(findings) ? findings.map(String) : [], model: MODELS.includes(model) ? model : DEFAULT_MODEL, engine });
+      return send(res, 200, out);
     }
     if (req.method === "POST" && url === "/api/prompt") {
       const { shot, engine } = await readBody(req, 1024 * 1024);

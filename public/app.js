@@ -25,6 +25,9 @@ import { initBoard } from "./board.js";
 import { initHome } from "./home.js";
 import { initTabs } from "./tabs.js";
 import { createNavGizmo } from "./navgizmo.js";
+import { createMagnet, footprint } from "./snap.js";
+import { runChecks } from "./qc.js";
+import { sceneSummary } from "./planner.js";
 import { initBridge } from "./bridge.js";
 import { sanitizeWorld } from "./catalog.js";
 import { LIB, CATS, COVERAGE, entry as libEntry, label as libLabel } from "./shotlib.js";
@@ -50,7 +53,7 @@ function h(tag, props = {}, ...kids) {
 }
 
 // ---------- prefs (per viewer, not part of the world) ----------
-const ui = { labels: true, grid: true, exposure: 1, tab: null, history: false, hoverSelect: true, snap: false, tips: true, mode: "previs", detail: "quick", engine: { type: "default" }, project: null };
+const ui = { labels: true, grid: true, exposure: 1, tab: null, history: false, hoverSelect: true, snap: false, magnet: true, info: false, qcAuto: true, pins: { lib: false, insp: false, chat: false }, tips: true, mode: "previs", detail: "quick", engine: { type: "default" }, project: null };
 try { Object.assign(ui, JSON.parse(localStorage.getItem("world-builder:ui") || "{}")); } catch {}
 const saveUI = () => { try { localStorage.setItem("world-builder:ui", JSON.stringify(ui)); } catch {} };
 setTipsEnabled(ui.tips);
@@ -139,6 +142,7 @@ function commit() {
   pristine = false;
   persist();
   refreshChrome();
+  scheduleQC();
 }
 let lastThumb = 0, thumbFor = null;
 let pristine = false; // a project just made from a template and not touched yet: the next AI build reuses it
@@ -197,7 +201,7 @@ function restore(snap) {
   setWorld(JSON.parse(snap), { keepCamera: true, resetHistory: false });
   if (keep) {
     const again = items.find((i) => i.list === keep.list && (keep.name ? i.entry.name === keep.name : world[keep.list].indexOf(i.entry) === keep.index));
-    if (again && !isLocked(again)) select(again);
+    if (again) select(again);
   }
   lastSnap = snap;
   persist();
@@ -215,11 +219,18 @@ $("#redoBtn").onclick = redo;
 
 // ---------- building ----------
 
+// A new location starts with its set (rooms, walls, buildings…) locked in place, once. Things you add later stay free.
+function lockInitialSet(w) {
+  if (w.locks.init) return;
+  for (const o of w.objects) if (WORLD_KINDS.has(o.kind)) o.locked = true;
+  w.locks.init = true;
+}
 function setWorld(w, { keepCamera = false, resetHistory = true } = {}) {
   if (placing) { placing = null; orbit.mouseButtons.LEFT = savedLeft; $("#placeBanner").hidden = true; showTip(""); } // the item being placed belongs to the old world
   exitShotView();
   select(null, false);
   world = sanitizeWorld(w);
+  lockInitialSet(world);
   rebuildEnv();
   rebuildItems();
   const size = world.environment.size;
@@ -240,6 +251,8 @@ function setWorld(w, { keepCamera = false, resetHistory = true } = {}) {
   $("#edit").disabled = !world.title;
   if (world.title) $("#edit").checked = true;
   refreshChrome();
+  if (resetHistory) { qcKnown = null; qcAi = []; }
+  scheduleQC();
 }
 
 function rebuildEnv() {
@@ -344,7 +357,7 @@ function addItem(list, entry, { selectIt = true, doCommit = true } = {}) {
 }
 function removeItem(it, { force = false } = {}) {
   if (!it) return;
-  if (!force && isLocked(it) && it !== placing?.it) return lockedNote(it);
+  if (!force && isLocked(it) && it !== placing?.it) return lockedNote(it, "deleted");
   if (shotView === it) exitShotView();
   world[it.list].splice(world[it.list].indexOf(it.entry), 1);
   items.splice(items.indexOf(it), 1);
@@ -381,55 +394,95 @@ function facingViewer(x, z) {
 }
 
 // ---------- locks ----------
+// A lock keeps an item IN PLACE: it can't be dragged, nudged, dropped, deleted or moved by AI edits,
+// but you can still select it, turn it, resize it, recolor it, rename it and edit its parts.
+// "Location & set" (rooms, walls, buildings…) starts locked so clicks and drags inside a set never shove the set around.
 const WORLD_KINDS = new Set(["room", "wall", "road", "bridge", "fence", "mountain", "house", "hut", "tower", "skyscraper", "water", "door", "window"]);
-const groupOf = (it) => (it.list === "objects" ? (WORLD_KINDS.has(it.entry.kind) ? "world" : "props") : it.list);
+const groupOf = (it) => (it.list === "objects" ? (WORLD_KINDS.has(it.entry.kind) ? "set" : "props") : it.list);
 const isLocked = (it) => Boolean(it && (it.entry.locked || world?.locks?.[groupOf(it)]));
-const LOCK_LABELS = { world: "World & set", props: "Props", characters: "Characters", crowds: "Crowds", lights: "Lights", cameras: "Cameras" };
-function lockedNote(it) { notify({ title: "🔒 Locked", body: `${itemLabel(it)} is locked${it.entry.locked ? "" : ` (all ${LOCK_LABELS[groupOf(it)].toLowerCase()})`}. Unlock it with 🔒 in the top bar or Ctrl+L.`, ms: 3500 }); }
+const LOCK_LABELS = { set: "Location & set (rooms, walls, buildings)", props: "Props", characters: "Characters", crowds: "Crowds", lights: "Lights", cameras: "Cameras", env: "Sky, sun & ambient" };
+const LOCK_SHORT = { set: "location & set", props: "props", characters: "characters", crowds: "crowds", lights: "lights", cameras: "cameras" };
+function lockedNote(it, what = "moved") {
+  notify({ title: "🔒 Locked in place", body: `${itemLabel(it)} can't be ${what}${it.entry.locked ? "" : ` (all ${LOCK_SHORT[groupOf(it)]} are locked)`}. You can still turn, resize or recolor it. Unlock with 🔓 or Ctrl+L.`, ms: 3500 });
+}
+// Unlock one item (also when only its group is locked: the rest of the group stays locked).
+function unlockItem(it) {
+  const g = groupOf(it);
+  if (world.locks[g]) {
+    world.locks[g] = false;
+    for (const o of items) if (o !== it && groupOf(o) === g) o.entry.locked = true; // keep the others locked
+  }
+  delete it.entry.locked;
+}
 function toggleItemLock(it) {
   if (!it) return;
-  if (!it.entry.locked && world.locks[groupOf(it)]) {
-    notify({ title: "🔒 The whole group is locked", body: `Unlock “${groupOf(it)}” from the 🔒 menu (or Ctrl+Shift+L) to edit ${itemLabel(it)}.`, ms: 3500 });
-    return;
-  }
-  const lockedNow = !it.entry.locked;
-  if (lockedNow) it.entry.locked = true; else delete it.entry.locked;
-  if (!lockedNow && world.locks[groupOf(it)]) { world.locks[groupOf(it)] = false; }
-  if (isLocked(it) && selected === it) tc.detach(); else if (selected === it && !shotView && !partMode) tc.attach(it.obj);
+  const lockedNow = !isLocked(it);
+  if (lockedNow) it.entry.locked = true; else unlockItem(it);
+  syncGizmo();
   commit();
-  notify({ title: isLocked(it) ? "🔒 Locked" : "🔓 Unlocked", body: `${itemLabel(it)} ${isLocked(it) ? "can't be moved, edited or changed by AI edits" : "can be edited again"}.`, ms: 2500 });
+  notify({ title: lockedNow ? "🔒 Locked in place" : "🔓 Unlocked", body: `${itemLabel(it)} ${lockedNow ? "stays where it is (you can still turn, resize or recolor it)" : "can be moved again"}.`, ms: 2500 });
 }
 function setGroupLock(group, v) {
   world.locks[group] = v;
-  if (selected && isLocked(selected)) tc.detach();
-  else if (selected && !shotView && !partMode) tc.attach(selected.obj);
+  if (!v) for (const it of items) if (groupOf(it) === group) delete it.entry.locked;
+  syncGizmo();
   commit();
 }
 function toggleLockAll() {
   const all = LOCK_GROUPS.every((g) => world.locks[g]);
   for (const g of LOCK_GROUPS) world.locks[g] = !all;
   if (all) for (const it of items) delete it.entry.locked;
-  if (selected && isLocked(selected)) tc.detach();
+  syncGizmo();
   commit();
-  notify({ title: all ? "🔓 Everything unlocked" : "🔒 Everything locked", body: all ? "" : "Nothing can be moved or changed, by you or by AI edits, until you unlock it.", ms: 3000 });
+  notify({ title: all ? "🔓 Everything unlocked" : "🔒 Everything locked", body: all ? "" : "Nothing can be moved, by you or by AI edits, until you unlock it.", ms: 3000 });
 }
-// After an AI edit, put back everything the user locked, exactly as it was.
+// After an AI edit, keep every locked thing where it was (position and existence). The AI may still
+// recolor / resize / turn it, and new things it adds stay. Returns how many locked things it tried to move or remove.
 function enforceLocks(prev, next) {
   const L = prev.locks || {};
   next.locks = { ...L };
-  if (L.world) next.environment = prev.environment;
+  let reverted = 0;
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  if (L.env && !same(next.environment, prev.environment)) { next.environment = prev.environment; reverted++; }
+  const POS = { characters: ["x", "y", "z"], cameras: ["x", "y", "z"], lights: ["x", "y", "z"], crowds: ["cx", "cz"] };
+  const pin = (fresh, old, keys) => {
+    if (keys.some((k) => Math.abs((fresh[k] || 0) - (old[k] || 0)) > 0.05)) reverted++;
+    for (const k of keys) if (old[k] === undefined) delete fresh[k]; else fresh[k] = old[k];
+    if (old.locked) fresh.locked = true;
+    return fresh;
+  };
   for (const list of ["characters", "crowds", "cameras", "lights"]) {
-    if (L[list]) { next[list] = prev[list]; continue; }
-    for (const old of prev[list].filter((e) => e.locked)) {
+    for (const old of prev[list].filter((e) => e.locked || L[list])) {
       const i = next[list].findIndex((e) => e.name === old.name);
-      if (i >= 0) next[list][i] = old; else next[list].push(old);
+      if (i >= 0) next[list][i] = pin(next[list][i], old, POS[list]); else { next[list].push(old); reverted++; }
     }
   }
-  const lockedObj = (o) => o.locked || L[WORLD_KINDS.has(o.kind) ? "world" : "props"];
-  const keep = prev.objects.filter(lockedObj);
-  const groupLocked = (o) => L[WORLD_KINDS.has(o.kind) ? "world" : "props"];
-  next.objects = next.objects.filter((o) => !groupLocked(o) && !keep.some((k) => k.kind === o.kind && Math.abs(k.x - o.x) < 0.3 && Math.abs(k.z - o.z) < 0.3));
-  next.objects.push(...keep);
+  const objGroup = (o) => (WORLD_KINDS.has(o.kind) ? "set" : "props");
+  const keep = prev.objects.filter((o) => o.locked || L[objGroup(o)]);
+  const pool = [...next.objects], pinned = [];
+  for (const k of keep) {
+    // the AI's version of a locked object: same label; else, when the AI kept the same number of that kind,
+    // the one in the same order; else the nearest of that kind that isn't sitting where another one was
+    let j = pool.findIndex((o) => o.kind === k.kind && k.label && o.label === k.label);
+    if (j < 0) {
+      const prevSame = prev.objects.filter((o) => o.kind === k.kind), nextSame = next.objects.filter((o) => o.kind === k.kind);
+      if (prevSame.length === nextSame.length) j = pool.indexOf(nextSame[prevSame.indexOf(k)]);
+    }
+    if (j < 0) {
+      let bd = Infinity;
+      pool.forEach((o, i) => {
+        if (o.kind !== k.kind) return;
+        if (prev.objects.some((q) => q !== k && q.kind === o.kind && Math.hypot(q.x - o.x, q.z - o.z) < 0.3)) return; // that's another one
+        const d = Math.hypot(o.x - k.x, o.z - k.z);
+        if (d < bd) { bd = d; j = i; }
+      });
+    }
+    if (j < 0) { pinned.push(structuredClone(k)); reverted++; continue; }
+    pinned.push(pin(pool[j], k, ["x", "y", "z"]));
+    pool.splice(j, 1);
+  }
+  next.objects = [...pool, ...pinned];
+  return reverted;
 }
 
 // ---------- selection & gizmo ----------
@@ -440,12 +493,12 @@ function select(it, refresh = true, { hover = false } = {}) {
   selected = it;
   $("#panelBtn").classList.toggle("has-sel", Boolean(it));
   // tablets: a click opens the inspector drawer; hover-selection doesn't (it would cover the stage while you just move the mouse)
-  if (it && !hover && matchMedia("(max-width: 1180px) and (min-width: 761px)").matches) document.body.classList.add("insp-open");
+  if (it && !hover && innerWidth > 760 && (innerWidth <= 1180 || !ui.pins.insp)) document.body.classList.add("insp-open");
   if (prev?.list === "characters" && prev.obj) prev.obj.userData.label.element.classList.remove("sel");
   if (it?.list === "characters") it.obj.userData.label.element.classList.add("sel");
   if (it?.list === "cameras") previewItem = it;
   if (RIG_LISTS.includes(prev?.list) || RIG_LISTS.includes(it?.list)) refreshRigs();
-  if (it && !shotView && !isLocked(it)) { tc.attach(it.obj); setTMode(it.list === "objects" ? tc.mode : "translate"); }
+  if (it && !shotView && !hand) setTMode(it.list === "objects" ? tc.mode : "translate");
   else tc.detach();
   updateSelBox();
   if (refresh) refreshChrome();
@@ -471,12 +524,33 @@ function setTMode(m) {
     tc.showY = true;
   }
   tc.setMode(m);
+  if (!partMode) { if (gizmoAllowed(selected, m)) tc.attach(selected.obj); else tc.detach(); }
   document.querySelectorAll("[data-tm]").forEach((b) => b.classList.toggle("on", b.dataset.tm === m));
+}
+// A locked item keeps its place: its gizmo only turns / resizes it.
+function gizmoAllowed(it, m = tc.mode) {
+  if (!it || shotView || hand) return false;
+  if (!isLocked(it)) return true;
+  return m !== "translate" && ["objects", "characters"].includes(it.list);
+}
+function syncGizmo() {
+  if (partMode) return;
+  if (gizmoAllowed(selected)) tc.attach(selected.obj); else tc.detach();
+  renderSelBar();
 }
 document.querySelectorAll("[data-tm]").forEach((b) => (b.onclick = () => setTMode(b.dataset.tm)));
 
+tc.addEventListener("mouseDown", () => { if (selected?.list === "objects" && tc.mode === "translate" && !partMode) magnet.begin(selected, items); });
 tc.addEventListener("objectChange", () => {
   if (!selected) return;
+  if (magnet.active && tc.mode === "translate" && !partMode && /[XZ]/.test(tc.axis || "")) {
+    const p = selected.obj.position;
+    if (magnetOn()) {
+      const m = magnet.apply(p.x, p.z, magnetT(selected), { y: p.y });
+      if (tc.axis !== "Z") p.x = m.x;
+      if (tc.axis !== "X") p.z = m.z;
+    } else magnet.hide();
+  }
   const { entry, obj, list } = selected;
   if (partMode && selPart) {
     if (list === "characters") {
@@ -487,6 +561,7 @@ tc.addEventListener("objectChange", () => {
     return;
   }
   const p = obj.position;
+  if (isLocked(selected) && tc.mode === "translate") { p.set(entry.x ?? entry.cx ?? p.x, p.y, entry.z ?? entry.cz ?? p.z); return; }
   if (RIG_LISTS.includes(list)) {
     entry.x = round(p.x); entry.z = round(p.z); entry.y = round(p.y - heightAt(p.x, p.z));
     return; // the rig is re-aimed on mouseUp
@@ -510,6 +585,7 @@ tc.addEventListener("objectChange", () => {
   updateSelBox();
 });
 tc.addEventListener("mouseUp", () => {
+  magnet.end();
   if (!selected) return;
   const { entry, obj, list } = selected;
   if (partMode) { if (list === "characters") refreshRigs(); commit(); return; }
@@ -526,7 +602,7 @@ tc.addEventListener("mouseUp", () => {
 const ray = new THREE.Raycaster();
 ray.layers.enableAll();
 let downAt = null;
-renderer.domElement.addEventListener("pointerdown", (e) => { downAt = hand ? null : [e.clientX, e.clientY, tc.axis]; });
+renderer.domElement.addEventListener("pointerdown", (e) => { downAt = hand || navDrag ? null : [e.clientX, e.clientY, tc.axis]; });
 function pickAt(e) {
   const rect = renderer.domElement.getBoundingClientRect();
   const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
@@ -534,7 +610,7 @@ function pickAt(e) {
   return ray;
 }
 const ownerOf = (o) => { while (o && !o.userData.item) o = o.parent; return o && items.find((i) => i.obj === o); };
-function pickItem(hits, { includeLocked = false } = {}) {
+function pickItem(hits, { includeLocked = true } = {}) {
   const picked = hits.map((x) => ownerOf(x.object)).filter((it) => it && (includeLocked || !isLocked(it)));
   // prefer anything over the room shell, so clicking furniture inside a room works
   return picked.find((i) => !(i.list === "objects" && i.entry.kind === "room")) || picked[0] || null;
@@ -577,6 +653,7 @@ renderer.domElement.addEventListener("pointerup", (e) => {
     return;
   }
   select(null);
+  tuckPanels();
 });
 renderer.domElement.addEventListener("dblclick", (e) => {
   if (mode !== "orbit" || shotView) return;
@@ -605,7 +682,9 @@ let clipboard = null;
 let lastSurface = null;
 const tipEl = $("#tip");
 
-const itemLabel = (it) => (it.list === "objects" ? it.entry.label || it.entry.kind.replace("_", " ") : it.entry.name);
+const itemLabel = (it) => (it.list === "objects"
+  ? it.entry.label || (it.entry.kind === "room" && world?.title && world.objects.filter((o) => o.kind === "room").length === 1 ? world.title : it.entry.kind.replace("_", " "))
+  : it.entry.name);
 function showTip(text, e) {
   if (!text || !e) { tipEl.hidden = true; return; }
   const st = stageEl.getBoundingClientRect();
@@ -619,7 +698,7 @@ function setHover(it, e, label) {
     hoverItem = it;
     clearTimeout(hoverTimer);
     // hover-to-select after a short dwell, so sweeping across the scene doesn't steal the selection
-    if (it && ui.hoverSelect && !partMode && it !== selected) hoverTimer = setTimeout(() => {
+    if (it && ui.hoverSelect && !partMode && it !== selected && !isLocked(it)) hoverTimer = setTimeout(() => {
       if (hoverItem === it && !drag && !tc.dragging && !tc.axis && !placing && mode === "orbit" && !shotView && items.includes(it)) select(it, true, { hover: true });
     }, 350);
   }
@@ -644,9 +723,9 @@ function surfaceHit(ray, exclude) {
   if (ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), p)) return { point: p.setY(heightAt(p.x, p.z)), owner: null };
   return null;
 }
-function placeAt(it, x, surfaceY, z) {
+function placeAt(it, x, surfaceY, z, { grid = true } = {}) {
   const e = it.entry;
-  if (ui.snap) { x = Math.round(x * 4) / 4; z = Math.round(z * 4) / 4; }
+  if (grid && ui.snap) { x = Math.round(x * 4) / 4; z = Math.round(z * 4) / 4; }
   if (it.list === "crowds") {
     e.cx = round(x); e.cz = round(z);
     it.obj.position.set(e.cx - it.obj.userData.base.cx, 0, e.cz - it.obj.userData.base.cz);
@@ -677,48 +756,17 @@ stageEl.addEventListener("pointermove", (e) => {
   if (e.pointerType === "touch" || mode !== "orbit" || shotView || hand) return;
   if (placing) { followPlacing(e); return; }
   const ray = rayFrom(e);
-  if (false) {
-    const hit = surfaceHit(ray, placing.it);
-    if (hit) {
-      lastSurface = hit;
-      const lift = RIG_LISTS.includes(placing.it.list) ? 0 : hit.point.y;
-      placeAt(placing.it, hit.point.x, lift, hit.point.z);
-      showTip(hit.owner && placing.it.list === "characters" && SEATS.has(hit.owner.entry.kind) ? "Drop to sit here" : `on ${hit.owner ? itemLabel(hit.owner) : "the ground"}`, e);
-    }
-    return;
-  }
-  if (drag) {
-    const p = new THREE.Vector3();
-    if (drag.mode === "vertical") {
-      if (!ray.ray.intersectPlane(drag.plane, p)) return;
-      const it = drag.it, ny = Math.max(heightAt(it.obj.position.x, it.obj.position.z), drag.startY + (p.y - drag.start.y));
-      it.entry.y = round(ny - heightAt(it.entry.x, it.entry.z));
-      it.obj.position.y = ny;
-    } else if (drag.mode === "plane") {
-      if (!ray.ray.intersectPlane(drag.plane, p)) return;
-      drag.it.entry.x = round(p.x - drag.grab.x); drag.it.entry.z = round(p.z - drag.grab.z);
-      drag.it.obj.position.x = drag.it.entry.x; drag.it.obj.position.z = drag.it.entry.z;
-    } else {
-      const hit = surfaceHit(ray, drag.it);
-      if (!hit) return;
-      drag.owner = hit.owner;
-      placeAt(drag.it, hit.point.x - drag.grab.x, hit.point.y, hit.point.z - drag.grab.z);
-      showTip(drag.it.list === "characters" && hit.owner && SEATS.has(hit.owner.entry.kind) ? "Drop to sit here" : `on ${hit.owner ? itemLabel(hit.owner) : "the ground"}`, e);
-    }
-    drag.moved = true;
-    updateSelBox();
-    return;
-  }
-  if (e.buttons) return;
+  if (drag) { dragMove(e, ray); return; }
+  if (e.buttons || navDrag || spaceHeld || e.altKey || e.metaKey || e.ctrlKey) { if (!navDrag && !e.buttons) setHover(null); return; }
   const hits = ray.intersectObjects(itemsRoot.children, true);
   if (partMode) {
     const part = firstPartHit(partMode, hits);
     setHover(null, e, part ? { obj: part, text: partMode.list === "characters" ? JOINT_NAMES[part.userData.joint] : partName(part) } : null);
     return;
   }
-  const lockedHit = pickItem(hits, { includeLocked: true });
-  if (lockedHit && isLocked(lockedHit) && !pickItem(hits)) { setHover(null, e, { obj: null, text: `🔒 ${itemLabel(lockedHit)} (locked)` }); return; }
-  setHover(pickItem(hits), e);
+  const hit = pickItem(hits);
+  if (hit && isLocked(hit) && hit !== selected) { setHover(hit, e, { obj: null, text: `🔒 ${itemLabel(hit)} · locked in place (click to select)` }); return; }
+  setHover(hit, e);
 });
 stageEl.addEventListener("pointerleave", () => { setHover(null); });
 function followPlacing(e) {
@@ -731,43 +779,138 @@ function followPlacing(e) {
   showTip(hit.owner && placing.it.list === "characters" && SEATS.has(hit.owner.entry.kind) ? "Drop to sit here" : `on ${hit.owner ? itemLabel(hit.owner) : "the ground"}`, e);
 }
 
+// ---------- direct drag: the grabbed point follows the cursor 1:1 ----------
+// · nothing moves until the pointer travels a few pixels (a click never nudges anything)
+// · the drag plane runs through the point you grabbed, so tall things don't jump
+// · grazing views can't fling an item to the horizon
+// · small things climb onto tables and shelves; furniture stays on the floor; walls click together (🧲)
+const FLOOR_KINDS = new Set(["chair", "sofa", "bed", "table", "shelf", "cabinet", "floor_lamp", "door", "car", "house", "hut", "tower", "skyscraper", "wall", "fence", "room", "bridge", "road", "tree", "pine", "palm", "rock", "mountain", "lamp"]);
+const magnet = createMagnet({ scene, layer: EDITOR_LAYER });
+const mods = { ctrl: false, meta: false, alt: false, shift: false };
+let lockedDragTold = false;
+const magnetOn = () => ui.magnet !== false && !mods.ctrl && !mods.meta;
+const magnetT = (it) => THREE.MathUtils.clamp(viewCam.position.distanceTo(it.obj.position) * 0.018, 0.06, 0.45);
+function climbFor(it) {
+  if (it.list === "characters") return 0.25;
+  return FLOOR_KINDS.has(it.entry.kind) ? 0.25 : 1.3;
+}
+// The surface an item rests on at (x, z): the highest floor / table top it can step onto from where it is.
+function supportAt(d, x, z) {
+  const top = d.it.obj.position.y + d.climb;
+  const r = new THREE.Raycaster(new THREE.Vector3(x, top + 0.01, z), new THREE.Vector3(0, -1, 0), 0, top + 50);
+  r.layers.enableAll();
+  for (const hit of r.intersectObjects(d.surfaces, true)) {
+    if (!hit.face || !hit.object.visible) continue;
+    if (hit.face.normal.clone().transformDirection(hit.object.matrixWorld).y < 0.5) continue;
+    if (hit.point.y > top + 0.005) continue;
+    return { y: Math.max(hit.point.y, heightAt(x, z)), owner: ownerOf(hit.object) };
+  }
+  return { y: heightAt(x, z), owner: null };
+}
+// a seat under the cursor while dragging a character
+function seatAt(d, x, z) {
+  const base = d.it.obj.position.y;
+  const r = new THREE.Raycaster(new THREE.Vector3(x, base + 1.3, z), new THREE.Vector3(0, -1, 0), 0, 1.5);
+  r.layers.enableAll();
+  const hit = r.intersectObjects(d.surfaces, true)[0];
+  const owner = hit && ownerOf(hit.object);
+  return owner && owner.list === "objects" && SEATS.has(owner.entry.kind) ? owner : null;
+}
+
 // capture phase: runs before OrbitControls / TransformControls see the press
 stageEl.addEventListener("pointerdown", (e) => {
-  if (e.target !== renderer.domElement || e.button !== 0 || mode !== "orbit" || shotView || hand) return;
+  if (e.target !== renderer.domElement || mode !== "orbit" || shotView) return;
+  const nav = navFor(e);
+  if (nav) { startNav(nav, e); return; } // Option / Cmd / Ctrl / Space: look around, never touch the scene
+  if (e.button !== 0 || hand) return;
   if (placing) {
     e.stopPropagation();
     finishPlacing(e.shiftKey);
     return;
   }
-  if (partMode || tc.axis || !selected || isLocked(selected)) return;
+  if (partMode || tc.axis || !selected || e.pointerType === "touch") return;
   const ray = rayFrom(e);
   const hit = ray.intersectObjects(itemsRoot.children, true).find((x) => ownerOf(x.object) === selected);
   if (!hit) return;
+  if (isLocked(selected)) {
+    if (!lockedDragTold) { lockedDragTold = true; notify({ title: "🔒 Locked in place", body: `${itemLabel(selected)} stays put, so dragging it turns the view instead. Unlock it (Ctrl+L) to move it.`, ms: 3500 }); }
+    return;
+  }
   const it = selected, pos = it.obj.position;
   const vertical = e.shiftKey;
   const rig = RIG_LISTS.includes(it.list);
-  drag = { it, moved: false, mode: vertical ? "vertical" : rig ? "plane" : "surface", startY: pos.y };
+  drag = { it, moved: false, armed: false, x0: e.clientX, y0: e.clientY, mode: vertical ? "vertical" : rig ? "plane" : "surface", startY: pos.y, startX: pos.x, startZ: pos.z };
   if (vertical) {
     const n = viewCam.getWorldDirection(new THREE.Vector3()).setY(0).normalize().negate();
-    drag.plane = new THREE.Plane().setFromNormalAndCoplanarPoint(n, pos);
+    drag.plane = new THREE.Plane().setFromNormalAndCoplanarPoint(n, hit.point);
     drag.start = new THREE.Vector3();
     if (!ray.ray.intersectPlane(drag.plane, drag.start)) { drag = null; return; }
   } else {
-    drag.plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -pos.y);
-    const b = new THREE.Vector3();
-    drag.grab = ray.ray.intersectPlane(drag.plane, b) ? new THREE.Vector3(b.x - pos.x, 0, b.z - pos.z) : new THREE.Vector3();
-    if (drag.grab.length() > 3) drag.grab.set(0, 0, 0);
+    drag.plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -hit.point.y);
+    drag.planeY = hit.point.y;
+    drag.grab = new THREE.Vector3(hit.point.x - pos.x, 0, hit.point.z - pos.z);
+    drag.tMax = hit.distance * 4 + 4;
+    drag.climb = climbFor(it);
+    const terrain = envRoot.getObjectByName("terrain");
+    drag.surfaces = items.filter((o) => o !== it && o.list === "objects" && SURFACE_KINDS.has(o.entry.kind)).map((o) => o.obj);
+    if (terrain?.visible) drag.surfaces.push(terrain);
+    if (it.list === "objects") magnet.begin(it, items);
   }
   orbit.enabled = false;
   tc.enabled = false;
   renderer.domElement.setPointerCapture?.(e.pointerId);
 }, true);
+function dragMove(e, ray) {
+  const d = drag;
+  if (!d.armed) {
+    if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < (e.pointerType === "pen" ? 7 : 4)) return;
+    d.armed = true;
+    hoverBox.visible = false;
+    notify({ title: "🧭 Look around without moving things", body: "Hold a key while you drag: nothing gets selected or moved.", keys: [["⌥ Option/Alt", "orbit"], ["⌘/Ctrl", "zoom"], ["Space", "pan"], ["Shift+scroll", "pan sideways"]], tip: "nav-mods", ms: 7000 });
+  }
+  const it = d.it, p = new THREE.Vector3();
+  if (d.mode === "vertical") {
+    if (!ray.ray.intersectPlane(d.plane, p)) return;
+    const ny = Math.max(heightAt(it.obj.position.x, it.obj.position.z), d.startY + (p.y - d.start.y));
+    it.entry.y = round(ny - heightAt(it.entry.x, it.entry.z));
+    it.obj.position.y = ny;
+    showTip(`height ${it.entry.y.toFixed(2)} m`, e);
+  } else {
+    let t = ray.ray.distanceToPlane(d.plane);
+    if (t === null || t > d.tMax) t = d.tMax; // looking along the floor: cap the reach instead of flinging it away
+    ray.ray.at(t, p);
+    let x = p.x - d.grab.x, z = p.z - d.grab.z;
+    if (ui.snap) { x = Math.round(x * 4) / 4; z = Math.round(z * 4) / 4; }
+    let snapped = null;
+    if (magnet.active && magnetOn()) {
+      const m = magnet.apply(x, z, magnetT(it), { y: it.obj.position.y });
+      x = m.x; z = m.z;
+      snapped = m.hits[0]?.it || null;
+    } else magnet.hide();
+    if (d.mode === "plane") {
+      it.entry.x = round(x); it.entry.z = round(z);
+      it.obj.position.x = it.entry.x; it.obj.position.z = it.entry.z;
+      showTip("", e);
+    } else {
+      const sup = supportAt(d, x, z);
+      d.owner = it.list === "characters" ? seatAt(d, x, z) || sup.owner : sup.owner;
+      placeAt(it, x, sup.y, z, { grid: false });
+      showTip(snapped ? `🧲 snapped to ${itemLabel(snapped)} · hold Ctrl/⌘ to place freely`
+        : it.list === "characters" && d.owner && SEATS.has(d.owner.entry.kind) ? "Drop to sit here"
+        : `on ${d.owner ? itemLabel(d.owner) : "the ground"}${ui.magnet !== false && it.list === "objects" ? " · 🧲 on" : ""}`, e);
+    }
+  }
+  d.moved = true;
+  updateSelBox();
+}
 addEventListener("pointerup", () => {
   if (!drag) return;
   const d = drag;
   drag = null;
+  magnet.end();
   orbit.enabled = mode === "orbit";
   tc.enabled = true;
+  showTip("");
   if (!d.moved) return;
   if (d.mode === "surface") settleCharacter(d.it, d.owner);
   if (d.it.list === "crowds") rebuildItem(d.it);
@@ -775,6 +918,101 @@ addEventListener("pointerup", () => {
   updateSelBox();
   commit();
 });
+
+// ---------- navigation: look around without ever selecting or moving anything ----------
+// Option/Alt + drag orbits · Cmd/Ctrl + drag zooms · Space + drag pans (like Figma / Photoshop)
+// Shift + scroll or a sideways swipe pans · Cmd/Ctrl + scroll (or pinch) zooms fast toward the cursor
+let spaceHeld = false, spaceUsed = false, navDrag = null, overStage = false;
+const savedRight = orbit.mouseButtons.RIGHT;
+function navFor(e) {
+  if (e.pointerType === "touch") return null;
+  if (e.button === 0 && spaceHeld) return "pan";
+  if (e.button === 0 && e.altKey) return "orbit";
+  if (e.button === 0 && (e.metaKey || e.ctrlKey)) return "zoom";
+  if (e.button === 2 && e.altKey) return "zoom";
+  return null;
+}
+function startNav(kind, e) {
+  navDrag = kind;
+  if (spaceHeld) spaceUsed = true;
+  const M = { pan: THREE.MOUSE.PAN, zoom: THREE.MOUSE.DOLLY, orbit: THREE.MOUSE.ROTATE }[kind];
+  if (e.button === 2) orbit.mouseButtons.RIGHT = M; else orbit.mouseButtons.LEFT = M;
+  orbit.enabled = true;
+  tc.enabled = false;
+  clearTimeout(hoverTimer);
+  hoverBox.visible = false; showTip("");
+  renderer.domElement.style.cursor = kind === "zoom" ? "zoom-in" : "grabbing";
+}
+addEventListener("pointerup", () => {
+  if (!navDrag) return;
+  navDrag = null;
+  orbit.mouseButtons.LEFT = placing ? null : savedLeft;
+  orbit.mouseButtons.RIGHT = savedRight;
+  tc.enabled = true;
+  navCursor();
+});
+function navCursor() {
+  const k = spaceHeld ? "pan" : mods.alt ? "orbit" : mods.meta || mods.ctrl ? "zoom" : null;
+  renderer.domElement.style.cursor = navDrag ? renderer.domElement.style.cursor : k === "zoom" ? "zoom-in" : k ? "grab" : hand ? "grab" : "";
+  const hud = $("#navHud");
+  if (!hud) return;
+  const show = Boolean(k) && overStage && mode === "orbit" && !shotView && !typing();
+  hud.hidden = !show;
+  if (show) hud.querySelectorAll("[data-nav]").forEach((s) => s.classList.toggle("on", s.dataset.nav === k));
+}
+stageEl.addEventListener("pointerenter", () => { overStage = true; navCursor(); });
+stageEl.addEventListener("pointerleave", () => { overStage = false; navCursor(); });
+function syncMods(e) {
+  mods.ctrl = e.ctrlKey; mods.meta = e.metaKey; mods.alt = e.altKey; mods.shift = e.shiftKey;
+  navCursor();
+}
+addEventListener("keydown", (e) => { if (["Control", "Meta", "Alt", "Shift"].includes(e.key)) syncMods(e); }, true);
+addEventListener("keyup", (e) => {
+  if (["Control", "Meta", "Alt", "Shift"].includes(e.key)) syncMods(e);
+}, true);
+addEventListener("blur", () => { Object.keys(mods).forEach((k) => (mods[k] = false)); spaceHeld = false; navCursor(); });
+// pan the view sideways / up-down by screen pixels
+function panBy(dx, dy) {
+  const dist = viewCam.position.distanceTo(orbit.target);
+  const perPx = (2 * dist * Math.tan(D2R(viewCam.fov / 2))) / Math.max(1, renderer.domElement.clientHeight);
+  const r = new THREE.Vector3().setFromMatrixColumn(viewCam.matrix, 0), u = new THREE.Vector3().setFromMatrixColumn(viewCam.matrix, 1);
+  const off = r.multiplyScalar(dx * perPx).add(u.multiplyScalar(-dy * perPx));
+  viewCam.position.add(off);
+  orbit.target.add(off);
+  orbit.update();
+}
+// zoom by a factor toward the point under the cursor (or the view center)
+function zoomAt(f, e = null) {
+  const dist = viewCam.position.distanceTo(orbit.target);
+  const nd = THREE.MathUtils.clamp(dist * f, orbit.minDistance, Math.min(orbit.maxDistance, 20000));
+  f = nd / dist;
+  if (Math.abs(f - 1) < 1e-4) return;
+  let anchor = orbit.target.clone();
+  if (e) {
+    const n = viewCam.getWorldDirection(new THREE.Vector3());
+    const pl = new THREE.Plane().setFromNormalAndCoplanarPoint(n, orbit.target), p = new THREE.Vector3();
+    if (pickAt(e).ray.intersectPlane(pl, p)) anchor = p;
+  }
+  viewCam.position.sub(anchor).multiplyScalar(f).add(anchor);
+  orbit.target.sub(anchor).multiplyScalar(f).add(anchor);
+  orbit.update();
+}
+stageEl.addEventListener("wheel", (e) => {
+  if (placing || mode !== "orbit" || shotView || e.target !== renderer.domElement) return;
+  const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+  const dx = e.deltaX * k, dy = e.deltaY * k;
+  const zoomKey = e.ctrlKey || e.metaKey;
+  if (!zoomKey && (e.shiftKey || Math.abs(dx) > Math.abs(dy) * 1.5)) {
+    e.preventDefault(); e.stopPropagation();
+    panBy(e.shiftKey ? dx || dy : dx, 0);
+    return;
+  }
+  if (zoomKey) {
+    e.preventDefault(); e.stopPropagation();
+    zoomAt(THREE.MathUtils.clamp(Math.exp(dy * 0.006), 0.5, 2), e);
+  }
+}, { capture: true, passive: false });
+
 // while placing, the wheel turns the item instead of zooming
 stageEl.addEventListener("wheel", (e) => {
   if (!placing) return;
@@ -797,7 +1035,7 @@ function startPlacing(list, entry) {
   $("#placeBanner").hidden = false;
   notify({ title: "📍 Placing", body: "Move the cursor to a floor or table and click to drop it.", keys: [["scroll / [ ]", "turn"], ["Shift+click", "drop another"], ["Esc", "cancel"]], tip: "placing", ms: 5000 });
   $("#placeName").textContent = itemLabel(it);
-  if (window.innerWidth < 761) { ui.tab = null; renderLib(); }
+  if (window.innerWidth < 761 || !ui.pins.lib) { ui.tab = null; renderLib(); }
   return it;
 }
 function finishPlacing(again) {
@@ -834,7 +1072,6 @@ let commitTimer = 0;
 const commitSoon = () => { clearTimeout(commitTimer); commitTimer = setTimeout(() => { commitTimer = 0; commit(); }, 300); };
 function turnItem(it, deg) {
   const e = it.entry;
-  if (it !== placing?.it && isLocked(it)) return lockedNote(it);
   if (it.list === "crowds") return;
   if (RIG_LISTS.includes(it.list)) {
     // cameras / spot lights: pan the aim point around the rig
@@ -1023,9 +1260,10 @@ function setHand(on) {
     tc.detach();
     hoverBox.visible = false; showTip("");
     clearTimeout(hoverTimer); hoverItem = null;
-  } else if (selected && !isLocked(selected) && !partMode && !shotView) tc.attach(selected.obj);
+  } else syncGizmo();
   renderer.domElement.style.cursor = on ? "grab" : "";
   $("#handBtn").classList.toggle("on", on);
+  $("#handBtn2")?.classList.toggle("on", on);
   $("#handBanner").hidden = !on;
   orbit.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
 }
@@ -1052,6 +1290,7 @@ function normalCursor() {
 const editable = (c) => c.sel && !c.part && !c.shot;
 function escapeChain() {
   if (closePicker()) return;
+  if (document.getElementById("qcPanel")) return document.getElementById("qcPanel").remove();
   if (hand) return setHand(false);
   if ($("#modal").classList.contains("show")) return closeModal();
   if (document.getElementById("lockMenu")) return closeLockMenu();
@@ -1087,6 +1326,13 @@ const ACTIONS = [
   { id: "modeVideo", label: "Video mode", group: "General", key: "Alt+Digit3", run: () => setAppMode("video") },
   { id: "hover", label: "Hover-to-select on / off", group: "General", key: "KeyH", run: () => { ui.hoverSelect = !ui.hoverSelect; saveUI(); notify({ title: ui.hoverSelect ? "Hover to select: on" : "Hover to select: off", body: ui.hoverSelect ? "Point at something for a moment to select it." : "Click to select.", ms: 2500 }); renderInspector(); } },
   { id: "snap", label: "Grid snap on / off", group: "Transform", key: "KeyN", run: () => { ui.snap = !ui.snap; saveUI(); tc.setTranslationSnap(ui.snap ? 0.25 : null); tc.setRotationSnap(ui.snap ? THREE.MathUtils.degToRad(15) : null); notify({ title: ui.snap ? "Grid snap: on" : "Grid snap: off", body: ui.snap ? "Moves snap to 25 cm, turns to 15°." : "", ms: 2500 }); refreshChrome(); } },
+  { id: "magnet", label: "Magnetic snap on / off (walls and furniture click together)", group: "Transform", key: "Shift+KeyN", run: () => toggleMagnet() },
+  { id: "info", label: "Info labels: names of people, props and the location", group: "View", key: "KeyI", run: () => setInfo(!ui.info) },
+  { id: "qc", label: "Scene check (QC agent)", group: "General", key: "Alt+KeyC", run: () => openQC() },
+  { id: "chat", label: "Open the chat", group: "General", key: "Slash", run: () => openChat() },
+  { id: "panels", label: "Hide / show all side panels", group: "View", key: "Backslash", run: () => togglePanels() },
+  { id: "zoomIn", label: "Zoom in", group: "View", key: "Equal", free: true, when: (c) => !c.shot, run: () => zoomAt(0.7) },
+  { id: "zoomOut", label: "Zoom out", group: "View", key: "Minus", when: (c) => !c.shot, run: () => zoomAt(1.45) },
   { id: "undo", label: "Undo", group: "Edit", key: "Ctrl+KeyZ", run: undo },
   { id: "redo", label: "Redo", group: "Edit", key: "Ctrl+Shift+KeyZ", run: redo },
   { id: "redo2", label: "Redo (alternate)", group: "Edit", key: "Ctrl+KeyY", run: redo },
@@ -1103,7 +1349,7 @@ const ACTIONS = [
   { id: "paste", label: "Paste", group: "Edit", key: "Ctrl+KeyV", run: () => pasteItem() },
   { id: "lock", label: "Lock / unlock selection", group: "Edit", key: "Ctrl+KeyL", when: (c) => c.sel, run: () => toggleItemLock(selected) },
   { id: "lockAll", label: "Lock / unlock everything", group: "Edit", key: "Ctrl+Shift+KeyL", run: () => toggleLockAll() },
-  { id: "parts", label: "Edit parts / pose joints", group: "Edit", key: "Enter", when: (c) => c.sel && !c.part && !c.shot, run: () => (isLocked(selected) ? lockedNote(selected) : enterPartMode(selected)) },
+  { id: "parts", label: "Edit parts / pose joints", group: "Edit", key: "Enter", when: (c) => c.sel && !c.part && !c.shot, run: () => enterPartMode(selected) },
   { id: "move", label: "Move gizmo", group: "Transform", key: "KeyG", when: (c) => c.sel, run: () => setTMode("translate") },
   { id: "rotate", label: "Rotate gizmo", group: "Transform", key: "KeyY", when: (c) => c.sel, run: () => setTMode("rotate") },
   { id: "scale", label: "Scale gizmo", group: "Transform", key: "KeyU", when: (c) => c.sel, run: () => setTMode("scale") },
@@ -1138,6 +1384,12 @@ addEventListener("keydown", (e) => {
   if (rebinding || typing() || document.getElementById("palette")) return;
   const modalOpen = $("#modal").classList.contains("show");
   if (modalOpen && e.code !== "Escape") return;
+  // hold Space = pan tool; a quick tap still runs whatever Space does (play in Video) on release
+  if (e.code === "Space" && !home?.open && mode !== "fly" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    if (!spaceHeld) { spaceHeld = true; spaceUsed = false; navCursor(); }
+    return;
+  }
   const a = matchKey(ACTIONS, e, ctxNow());
   if (home?.open && !modalOpen) { // the main menu covers the editor: only mode keys, palette and Esc work
     if (a && /^mode/.test(a.id)) { e.preventDefault(); home.hide(); a.run(e); }
@@ -1150,7 +1402,15 @@ addEventListener("keydown", (e) => {
   keys.add(e.code);
   if (e.code === "Space") e.preventDefault();
 });
-addEventListener("keyup", (e) => keys.delete(e.code));
+addEventListener("keyup", (e) => {
+  keys.delete(e.code);
+  if (e.code === "Space" && spaceHeld) {
+    spaceHeld = false;
+    navCursor();
+    e.preventDefault();
+    if (!spaceUsed && !typing() && !rebinding) { const a = matchKey(ACTIONS, e, ctxNow()); if (a) a.run(e); }
+  }
+});
 addEventListener("blur", () => keys.clear());
 
 const fwd = new THREE.Vector3(), right = new THREE.Vector3(), move = new THREE.Vector3();
@@ -1330,6 +1590,12 @@ const SIZED_DEFAULTS = { room: [6, 3, 5], box: [1, 1, 1], sphere: [1, 1, 1], cyl
 const CHAR_ICONS = { man: "🧍‍♂️", woman: "🧍‍♀️", youth: "🧑", child: "🧒" };
 
 function renderLib() {
+  renderLibInner();
+  const h3 = $("#lib").querySelector("h3");
+  if (h3 && ui.tab && ui.tab !== "board" && !h3.querySelector("#libPin"))
+    h3.insertBefore(h("button", { id: "libPin", className: "pinBtn" + (ui.pins?.lib ? " on" : ""), title: "Pin the library (otherwise it tucks away while you work in the canvas)", onclick: (e) => { e.stopPropagation(); setPin("lib", !ui.pins.lib); } }, "📌"), h3.lastChild);
+}
+function renderLibInner() {
   document.querySelectorAll("#rail [data-tab]").forEach((b) => { b.classList.toggle("on", b.dataset.tab === ui.tab); b.hidden = !b.dataset.modes.split(" ").includes(ui.mode); });
   const lib = $("#lib");
   if (ui.tab && ui.tab !== "board" && !document.querySelector(`#rail [data-tab="${ui.tab}"]:not([hidden])`)) ui.tab = null;
@@ -1657,13 +1923,13 @@ function renderInspector() {
 
   if (!it && scatterSel) { renderScatterInspector(body); return; }
   if (!it && ui.mode === "video") { video.inspectTimeline(body); }
-  if (!it && world.locks.world) {
-    body.append(h("section", {}, h("div", { className: "callout" }, "🔒 The world & set are locked, so sky, light and environment can't change. ",
-      h("button", { onclick: () => setGroupLock("world", false) }, "Unlock world"))));
+  if (!it && world.locks.env) {
+    body.append(h("section", {}, h("div", { className: "callout" }, "🔒 Sky, sun & ambient are locked, so the environment can't change. ",
+      h("button", { onclick: () => setGroupLock("env", false) }, "Unlock"))));
   }
   if (!it) {
     const env = world.environment;
-    const envEdit = (fn) => (v, done = true) => { if (world.locks.world) return; fn(v); if (done !== false) { rebuildEnv(); rebuildItems(); commit(); } };
+    const envEdit = (fn) => (v, done = true) => { if (world.locks.env) return; fn(v); if (done !== false) { rebuildEnv(); rebuildItems(); commit(); } };
     body.append(h("section", {},
       h("h3", {}, "🌐 3D Scene"),
       selectField("Sky / time", ["day", "dawn", "sunset", "overcast", "night", "alien"].map((s) => [s, s]), () => env.sky, envEdit((v) => { env.sky = v; env.sun = null; env.ambient = null; })),
@@ -1672,7 +1938,7 @@ function renderInspector() {
       sliderField("Fog", 0, 1, 0.05, () => env.fog, envEdit((v) => (env.fog = v)), (v) => Math.round(v * 100) + "%"),
     ));
     const sunNow = env.sun || presetSun(env.sky), ambNow = env.ambient || presetAmbient(env.sky);
-    const worldLocked = () => { if (!world.locks.world) return false; notify({ title: "🔒 World & set is locked", body: "Unlock it from the 🔒 menu to change the sun or ambient light.", ms: 2500, tip: "world-locked-light" }); renderInspector(); return true; };
+    const worldLocked = () => { if (!world.locks.env) return false; notify({ title: "🔒 Sky, sun & ambient are locked", body: "Unlock them from the 🔒 menu to change the sun or ambient light.", ms: 2500, tip: "world-locked-light" }); renderInspector(); return true; };
     const sunEdit = (fn) => (v, done = true) => {
       if (worldLocked()) return;
       env.sun ||= { ...presetSun(env.sky) };
@@ -1721,12 +1987,19 @@ function renderInspector() {
   }
 
   if (partMode && it === partMode) { renderPartInspector(body); return; }
-  if (isLocked(it)) {
-    body.append(h("section", {}, h("h3", {}, "🔒 ", itemLabel(it)),
-      h("div", { className: "callout" }, it.entry.locked ? "This item is locked. It can't be moved, edited, deleted, or changed by AI edits." : `All ${LOCK_LABELS[groupOf(it)].toLowerCase()} are locked.`),
-      h("div", { className: "btns" }, h("button", { className: "primary", onclick: () => (it.entry.locked ? toggleItemLock(it) : setGroupLock(groupOf(it), false)) }, "🔓 Unlock"), h("button", { onclick: () => focusOn(it) }, "◎ Focus"))));
-    return;
+  const locked = isLocked(it);
+  if (locked) {
+    body.append(h("section", { className: "lockNote" }, h("div", { className: "callout" }, h("b", {}, "🔒 Locked in place. "),
+      it.entry.locked ? "It can't be moved or deleted, by you or by AI edits." : `All ${LOCK_SHORT[groupOf(it)]} are locked in place.`,
+      " Turning, size, color, label and parts still work. ",
+      h("button", { onclick: () => { unlockItem(it); syncGizmo(); commit(); } }, "🔓 Unlock"))));
   }
+  // position fields are read-only while the item is locked in place
+  const xyzPos = (...args) => {
+    const f = xyzField(...args);
+    if (locked) { f.classList.add("lockedPos"); f.querySelectorAll("input").forEach((i) => { i.disabled = true; i.title = "Locked in place · unlock to move it"; }); }
+    return f;
+  };
   const e = it.entry;
   const header = (icon, title) => h("h3", {}, icon, " ", title, h("span", { style: "margin-left:auto;color:var(--dim);font-weight:400" }, it.list === "objects" ? e.kind : it.list.slice(0, -1)));
 
@@ -1738,7 +2011,7 @@ function renderInspector() {
       toggleField("Show label", () => e.show_label !== false, edit((v) => (e.show_label = v))),
     ));
     body.append(h("section", {}, h("h3", {}, "Transform"),
-      xyzField("Position", [() => e.x, () => e.y || 0, () => e.z], [edit((v) => (e.x = v)), edit((v) => { if (v) e.y = Math.max(0, v); else delete e.y; }), edit((v) => (e.z = v))]),
+      xyzPos("Position", [() => e.x, () => e.y || 0, () => e.z], [edit((v) => (e.x = v)), edit((v) => { if (v) e.y = Math.max(0, v); else delete e.y; }), edit((v) => (e.z = v))]),
       dialField("Facing", () => e.rot_y, edit((v) => (e.rot_y = v)), { at: it.obj.position }),
       h("div", { className: "btns" },
         h("button", { onclick: () => edit((v) => (e.rot_y = v))(facingViewer(e.x, e.z)) }, "Face camera"),
@@ -1757,7 +2030,7 @@ function renderInspector() {
       field("Label", h("input", { type: "text", value: e.label || "", placeholder: e.kind, onchange: (ev) => edit((v) => (e.label = v || null), false)(ev.target.value.trim()) })),
     ));
     body.append(h("section", {}, h("h3", {}, "Transform"),
-      xyzField("Position", [() => e.x, () => e.y, () => e.z], [edit((v) => (e.x = v)), edit((v) => (e.y = v)), edit((v) => (e.z = v))]),
+      xyzPos("Position", [() => e.x, () => e.y, () => e.z], [edit((v) => (e.x = v)), edit((v) => (e.y = v)), edit((v) => (e.z = v))]),
       dialField("Direction", () => e.rot_y, edit((v) => (e.rot_y = v)), { at: it.obj.position }),
       xyzField("Rotation (°)", [() => e.rot_x || 0, () => e.rot_y, () => e.rot_z || 0], [edit((v) => (v ? (e.rot_x = v) : delete e.rot_x)), edit((v) => (e.rot_y = v)), edit((v) => (v ? (e.rot_z = v) : delete e.rot_z))], 5),
       xyzField(sized ? "Size (m)" : "Scale", [() => e.sx, () => e.sy, () => e.sz], [edit((v) => (e.sx = v)), edit((v) => (e.sy = v)), edit((v) => (e.sz = v))], sized ? 0.1 : 0.05),
@@ -1778,7 +2051,7 @@ function renderInspector() {
       selectField("Type", [["point", "Point (all directions)"], ["spot", "Spot (cone)"]], () => e.type, lightEdit((v) => (e.type = v))),
     ));
     body.append(h("section", {}, h("h3", {}, "Position"),
-      xyzField("Position", [() => e.x, () => e.y, () => e.z], [lightEdit((v) => (e.x = v)), lightEdit((v) => (e.y = Math.max(0, v))), lightEdit((v) => (e.z = v))]),
+      xyzPos("Position", [() => e.x, () => e.y, () => e.z], [lightEdit((v) => (e.x = v)), lightEdit((v) => (e.y = Math.max(0, v))), lightEdit((v) => (e.z = v))]),
       h("div", { className: "note" }, "Drag the bulb in the viewport · Shift+drag for height · arrows / PageUp / PageDown to nudge"),
     ));
     body.append(h("section", {}, h("h3", {}, "Light"),
@@ -1806,7 +2079,7 @@ function renderInspector() {
       field("Name", h("input", { type: "text", value: e.name, onchange: (ev) => camEdit((v) => renameCameraRefs(e.name, v, e))(ev.target.value.trim()) })),
     ));
     body.append(h("section", {}, h("h3", {}, "Transform"),
-      xyzField("Position", [() => e.x, () => e.y, () => e.z], [camEdit((v) => (e.x = v)), camEdit((v) => (e.y = v)), camEdit((v) => (e.z = v))]),
+      xyzPos("Position", [() => e.x, () => e.y, () => e.z], [camEdit((v) => (e.x = v)), camEdit((v) => (e.y = v)), camEdit((v) => (e.z = v))]),
       h("div", { className: "btns" }, h("button", { onclick: () => cameraFromView(it) }, "⌖ Match my view (V)")),
     ));
     body.append(h("section", {}, h("h3", {}, "Lens"),
@@ -1831,12 +2104,12 @@ function renderInspector() {
   if (it.list === "crowds") renderCrowdInspector(body, it);
   if (ui.mode === "video") video.inspect(body, it);
   body.append(h("div", { className: "btns", style: "margin-top:10px" },
-    h("button", { title: "Lock (Ctrl+L)", onclick: () => toggleItemLock(it) }, "🔒 Lock"),
+    h("button", { title: (locked ? "Unlock" : "Lock in place") + " (Ctrl+L)", className: locked ? "on" : "", onclick: () => toggleItemLock(it) }, locked ? "🔓 Unlock" : "🔒 Lock in place"),
     it.list === "cameras" ? h("button", { onclick: () => enterShotView(it) }, "⛶ Look through (0)") : h("button", { onclick: () => focusOn(it) }, "◎ Focus (Z)"),
-    !RIG_LISTS.includes(it.list) ? h("button", { onclick: () => dropToFloor(it) }, "⤓ Drop (End)") : null,
+    !RIG_LISTS.includes(it.list) && !locked ? h("button", { onclick: () => dropToFloor(it) }, "⤓ Drop (End)") : null,
     it.list === "cameras" ? h("button", { onclick: () => openRender("image", it) }, "▶ Render") : null,
     h("button", { onclick: () => duplicate(it) }, "⧉ Duplicate"),
-    h("button", { onclick: () => removeItem(it), style: "color:#ff8a8a" }, "🗑 Delete"),
+    locked ? null : h("button", { onclick: () => removeItem(it), style: "color:#ff8a8a" }, "🗑 Delete"),
   ));
 }
 
@@ -2003,6 +2276,8 @@ function refreshChrome() {
   renderInspector();
   if (ui.mode === "video") video?.refresh();
   if (ui.mode === "board") board?.refreshPanel?.();
+  $("#magnetBtn").classList.toggle("on", ui.magnet !== false);
+  refreshInfoSoon();
 }
 
 // ---------- selection bar ----------
@@ -2018,15 +2293,14 @@ function renderSelBar() {
   const icon = { objects: "📦", characters: "🧍", crowds: "👥", lights: "💡", cameras: "🎥" }[it.list];
   bar.replaceChildren(
     h("span", { className: "selName" }, `${icon} ${itemLabel(it)}`),
-    ...(locked ? [] : [
-      tm("translate", "✥ Move", "move"),
-      ...(["objects", "characters"].includes(it.list) ? [tm("rotate", "⟲ Rotate", "rotate")] : []),
-      ...(it.list === "objects" ? [tm("scale", "⤢ Scale", "scale")] : []),
-      ...(["objects", "characters"].includes(it.list) ? [btn("✏", (it.list === "characters" ? "Pose joints" : "Edit parts") + k("parts"), () => enterPartMode(it))] : []),
-      ...(it.list === "cameras" ? [btn("⛶", "Look through" + k("lookThrough"), () => enterShotView(it))] : []),
-      btn("⧉", "Duplicate" + k("duplicate"), () => duplicate(it)),
-    ]),
-    btn(locked ? "🔒" : "🔓", (locked ? "Unlock" : "Lock") + k("lock"), () => toggleItemLock(it), locked ? "on" : ""),
+    locked ? h("span", { className: "selLock", title: "Locked in place: it can't be moved or deleted. Turning, size and color still work." }, "🔒 in place") : tm("translate", "✥ Move", "move"),
+    ...(["objects", "characters"].includes(it.list) ? [tm("rotate", "⟲ Rotate", "rotate")] : []),
+    ...(it.list === "objects" ? [tm("scale", "⤢ Scale", "scale")] : []),
+    ...(["objects", "characters"].includes(it.list) ? [btn("✏", (it.list === "characters" ? "Pose joints" : "Edit parts") + k("parts"), () => enterPartMode(it))] : []),
+    ...(it.list === "cameras" ? [btn("⛶", "Look through" + k("lookThrough"), () => enterShotView(it))] : []),
+    btn("⧉", "Duplicate" + k("duplicate"), () => duplicate(it)),
+    btn(locked ? "🔒" : "🔓", (locked ? "Unlock" : "Lock in place") + k("lock"), () => toggleItemLock(it), locked ? "on" : ""),
+    btn("⚙", "Properties (inspector)", () => openInspector()),
     btn("◎", "Focus" + k("frame"), () => focusOn(it)),
     ...(locked ? [] : [btn("🗑", "Delete" + k("delete"), () => removeItem(it), "danger")]),
   );
@@ -2039,11 +2313,11 @@ function openLockMenu() {
   const b = $("#lockBtn").getBoundingClientRect();
   const all = LOCK_GROUPS.every((g) => world.locks[g]);
   const menu = h("div", { id: "lockMenu", className: "glass", style: `top:${b.bottom + 8}px;left:${Math.max(8, Math.min(innerWidth - 268, b.left - 100))}px` },
-    h("div", { className: "sub", style: "margin-top:0" }, "Lock so nothing (and no AI edit) can change it"),
+    h("div", { className: "sub", style: "margin-top:0" }, "Lock in place: can't be moved or removed (by you or AI)"),
     ...LOCK_GROUPS.map((g) => toggleField(LOCK_LABELS[g], () => world.locks[g], (v) => { setGroupLock(g, v); closeLockMenu(); openLockMenu(); })),
     h("div", { className: "btns" }, h("button", { className: all ? "" : "primary", onclick: () => { toggleLockAll(); closeLockMenu(); } }, all ? "🔓 Unlock all" : "🔒 Lock all"),
       items.some((i) => i.entry.locked) ? h("button", { onclick: () => { for (const i of items) delete i.entry.locked; commit(); closeLockMenu(); } }, "Clear item locks") : null),
-    h("div", { className: "note", style: "margin-top:8px" }, "Single items: select one and press Ctrl+L, or use 🔓 in the Objects list."));
+    h("div", { className: "note", style: "margin-top:8px" }, "The location starts locked so dragging inside a set never shoves it around. Locked things can still be turned, resized and recolored. Single items: select one and press Ctrl+L."));
   document.body.append(menu);
   setTimeout(() => addEventListener("pointerdown", function off(e) { if (!menu.contains(e.target) && e.target !== $("#lockBtn")) { closeLockMenu(); removeEventListener("pointerdown", off); } }), 0);
 }
@@ -2139,7 +2413,10 @@ async function download(name, blob) {
 }
 const slug = (s = world?.title || "world") => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "world";
 function labelsForRender() {
-  return items.filter((i) => i.list === "characters" && i.entry.show_label !== false).map((i) => ({ text: i.entry.name, pos: headPosition(i.obj).add(new THREE.Vector3(0, 0.4, 0)) }));
+  const out = items.filter((i) => i.list === "characters" && (ui.info || i.entry.show_label !== false)).map((i) => ({ text: i.entry.name, pos: headPosition(i.obj).add(new THREE.Vector3(0, 0.4, 0)) }));
+  // with ⓘ Info on, renders also name the props and the location
+  if (ui.info) for (const o of infoRoot.children) if (["prop", "loc", "crowds"].includes(o.userData.info?.kind)) out.push({ text: o.userData.info.text, pos: o.position.clone() });
+  return out;
 }
 
 function openRender(kind = "image", it = previewItem) {
@@ -2491,6 +2768,7 @@ function say(cls, text, meta, img) {
   historyEl.scrollTop = historyEl.scrollHeight;
   // keep the viewport clear: show only the latest reply; the full log stays one click away
   if (cls !== "user") { $("#lastMsg").textContent = text; $("#lastMsg").className = cls === "err" ? "err" : ""; }
+  syncChatPill();
 }
 $("#lastMsg").onclick = () => setHistory(true);
 
@@ -2558,6 +2836,7 @@ async function withBusy(text, fn) {
   if (sendCtl) throw new Error("Already working, wait for it to finish.");
   $("#busyText").textContent = text;
   $("#busy").classList.add("show");
+  setTimeout(syncChatPill, 0);
   $("#go").disabled = true;
   sendCtl = new AbortController();
   try { return await fn(sendCtl.signal); }
@@ -2580,11 +2859,16 @@ async function runAgent({ prompt, image = null, editing = false, detail = ui.det
     const before = editing ? lastSnap : null;
     if (editing && ui.project) hist.recordVersion(ui.project, { world, board: board?.snapshot(), label: "Before AI edit: " + prompt.slice(0, 50), kind: "restore" }).catch(() => {});
     queueVersion("ai", (editing ? "AI edit: " : "AI build: ") + prompt.replace(/\s+/g, " ").slice(0, 60));
-    if (editing) { carryHandEdits(world, data); enforceLocks(world, data); }
+    if (editing) { carryHandEdits(world, data); const kept = enforceLocks(world, data); if (kept) notify({ title: "🔒 Kept locked things in place", body: `${kept} locked item${kept === 1 ? "" : "s"} stayed where ${kept === 1 ? "it was" : "they were"}. Unlock them in 🔒 (top bar) if you want the AI to move or remove them.`, ms: 6000 }); }
     else if (!quiet && !pristine) startNewProjectTab(); // a new world becomes a new project in a new tab (unless the current one is an untouched template)
     lastThumb = 0; // an AI build changes the scene a lot: refresh the project thumbnail
     pristine = false;
     setWorld(data, { keepCamera: Boolean(editing) });
+    // the QC agent takes a look at every fresh build
+    setTimeout(() => {
+      const f = runQC().filter((x) => x.sev !== "low");
+      if (f.length && !quiet) say("agent", `🩺 Scene check: ${f.length} thing${f.length === 1 ? "" : "s"} look${f.length === 1 ? "s" : ""} off, e.g. ${f[0].title.toLowerCase()}. Open 🩺 (Alt+C) to review and fix.`);
+    }, 400);
     if (before) { undoStack.push(before); refreshChrome(); } // agent edits are undoable too
     return { data, seconds: (performance.now() - t0) / 1000 };
   } finally {
@@ -2638,6 +2922,277 @@ function onStageResize() {
 }
 new ResizeObserver(onStageResize).observe(stageEl);
 
+// ---------- 🩺 scene check: a QC agent that watches the 3D model ----------
+let qcFindings = [], qcAi = [], qcKnown = null, qcTimer = 0, qcLastToast = 0, qcBusy = false;
+const qcApi = () => ({
+  world, items, heightAt, itemLabel, isLocked, camCtx, lookTarget, camPosition, mode: ui.mode,
+  rebuild: (it) => { rebuildItem(it); if (it.list === "characters") refreshRigs(); },
+  refreshRigs, addItem: (list, e) => addItem(list, e, { selectIt: false, doCommit: false }),
+  removeItem: (it) => removeItem(it), applyLightSetup, addCoverageCameras,
+});
+function runQC({ notifyNew = false } = {}) {
+  if (!world) return [];
+  let found = [];
+  try { found = runChecks(qcApi()); } catch (err) { console.error("scene check", err); }
+  qcFindings = found;
+  updateQCBadge();
+  if (document.getElementById("qcPanel")) renderQC();
+  // the agent speaks up when your last change made something look wrong (one note at a time)
+  if (notifyNew && ui.qcAuto && qcKnown && Date.now() - qcLastToast > 12000) {
+    const fresh = found.filter((f) => f.sev !== "low" && !qcKnown.has(f.id));
+    if (fresh.length) {
+      const f = fresh[0];
+      qcLastToast = Date.now();
+      notify({ title: "🩺 " + f.title, body: f.detail, ms: 8000, actions: [f.fix ? ["✨ " + f.fix.label, () => applyFix(f)] : null, f.items.length ? ["👁 Show", () => showFinding(f)] : null, ["All checks", () => openQC()]].filter(Boolean) });
+    }
+  }
+  qcKnown = new Set(found.map((f) => f.id));
+  return found;
+}
+function scheduleQC() {
+  clearTimeout(qcTimer);
+  qcTimer = setTimeout(() => { if (drag || tc.dragging || placing || sendCtl || home?.open) return scheduleQC(); runQC({ notifyNew: true }); }, 1200);
+}
+function updateQCBadge() {
+  const b = $("#qcBadge");
+  if (!b) return;
+  const n = qcFindings.filter((f) => f.sev !== "low").length, high = qcFindings.some((f) => f.sev === "high");
+  b.hidden = !n;
+  b.textContent = n > 9 ? "9+" : String(n);
+  b.classList.toggle("high", high);
+  $("#qcBtn").title = n ? `Scene check: ${n} thing${n === 1 ? "" : "s"} look${n === 1 ? "s" : ""} off (Alt+C)` : "Scene check: the QC agent looks for mistakes in the 3D model (Alt+C)";
+}
+function showFinding(f) {
+  const it = f.items.find((i) => items.includes(i));
+  if (!it) return;
+  if (shotView) exitShotView();
+  select(it);
+  focusOn(it);
+}
+function applyFix(f, { quiet = false } = {}) {
+  if (!f.fix) return false;
+  try { f.fix.run(); } catch (err) { notify({ title: "Couldn't fix that", body: err.message, kind: "err" }); return false; }
+  commit();
+  if (!quiet) { notify({ title: "✨ Fixed", body: f.title, ms: 1800, tip: null }); runQC(); }
+  return true;
+}
+function fixAll() {
+  let n = 0;
+  for (let pass = 0; pass < 3; pass++) {
+    const touched = new Set();
+    let did = 0;
+    for (const f of runChecks(qcApi())) {
+      if (!f.fix || f.items.some((i) => touched.has(i))) continue;
+      try { f.fix.run(); did++; f.items.forEach((i) => touched.add(i)); } catch {}
+    }
+    n += did;
+    if (!did) break;
+  }
+  commit();
+  runQC();
+  notify({ title: n ? `✨ Fixed ${n} thing${n === 1 ? "" : "s"}` : "Nothing to fix automatically", body: qcFindings.length ? `${qcFindings.length} note${qcFindings.length === 1 ? "" : "s"} left to look at.` : "The scene looks clean.", ms: 3000 });
+}
+function openQC() {
+  if (document.getElementById("qcPanel")) { document.getElementById("qcPanel").remove(); return; }
+  if (ui.mode === "board" && board.state.showBoard) { board.state.showBoard = false; board.leave?.(); }
+  runQC();
+  stageEl.append(h("div", { id: "qcPanel", className: "glass" }));
+  renderQC();
+}
+function renderQC() {
+  const panel = document.getElementById("qcPanel");
+  if (!panel) return;
+  const all = [...qcFindings, ...qcAi];
+  const row = (f) => h("div", { className: "qcRow" + (f.ai ? " ai" : "") },
+    h("span", { className: "sev " + f.sev, title: { high: "Important", med: "Worth fixing", low: "Minor" }[f.sev] }),
+    h("div", {}, h("b", {}, (f.ai ? "🤖 " : "") + f.title), f.detail ? h("p", {}, f.detail) : null),
+    h("div", { className: "qcBtns" },
+      f.fix ? h("button", { className: "primary", onclick: () => applyFix(f) }, "✨ " + f.fix.label) : null,
+      f.items?.length ? h("button", { onclick: () => showFinding(f) }, "👁 Show") : null));
+  const fixable = qcFindings.filter((f) => f.fix).length;
+  panel.replaceChildren(
+    h("h3", {}, "🩺 Scene check", h("small", {}, all.length ? `${all.length} note${all.length === 1 ? "" : "s"}` : "all clear"), h("span", { style: "flex:1" }),
+      h("button", { className: "pinBtn", title: "Close (Alt+C)", onclick: () => panel.remove() }, "✕")),
+    h("div", { className: "qcList" }, ...(all.length ? all.map(row) : [h("div", { className: "qcEmpty" }, "✅ Nothing looks wrong: nothing floating, overlapping, poking through walls or blocking a camera.")])),
+    h("div", { className: "btns" },
+      fixable ? h("button", { className: "primary", onclick: fixAll }, `✨ Fix all (${fixable})`) : null,
+      h("button", { disabled: qcBusy, title: "Send a screenshot and the scene to the AI for a director's eye review", onclick: (e) => aiReview(e.currentTarget) }, qcBusy ? "🤖 Reviewing…" : "🤖 Ask AI to review"),
+      h("button", { onclick: () => { qcAi = []; runQC(); } }, "↻ Re-check")),
+    toggleField("Warn me while I work", () => ui.qcAuto, (v) => { ui.qcAuto = v; saveUI(); }),
+  );
+}
+async function aiReview() {
+  const a = agent || (await agentReady);
+  if (qcBusy) return;
+  qcBusy = true; renderQC();
+  try {
+    renderFrame();
+    const src = renderer.domElement, k = Math.min(1, 1280 / src.width);
+    const c = document.createElement("canvas");
+    c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
+    c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+    const dataUrl = c.toDataURL("image/jpeg", 0.82);
+    const blob = await (await fetch(dataUrl)).blob();
+    const summary = {
+      ...sceneSummary(world),
+      objects: world.objects.slice(0, 160).map((o) => ({ name: o.label || o.kind, kind: o.kind, x: o.x, z: o.z, rot_y: o.rot_y, ...(o.sx ? { size: [o.sx, o.sy, o.sz] } : {}) })),
+      characters: world.characters.map((c) => ({ name: c.name, type: c.type, pose: c.pose, x: c.x, z: c.z, facing: c.rot_y })),
+      cameras: world.cameras.map((c) => ({ name: c.name, look_at: c.look_at, lens_mm: c.lens_mm })),
+      lights: world.lights.map((l) => ({ name: l.name, type: l.type })),
+      environment: { sky: world.environment.sky, ground: world.environment.ground },
+    };
+    const res = await a.review({ image: { dataUrl, blob }, summary, findings: qcFindings.map((f) => f.title), model: $("#model").value });
+    const byName = (n) => items.find((i) => (i.list === "objects" ? (i.entry.label || i.entry.kind) : i.entry.name)?.toLowerCase() === String(n).toLowerCase());
+    qcAi = (res?.suggestions || []).slice(0, 10).map((s, i) => ({ id: "ai:" + i, ai: true, sev: ["high", "med", "low"].includes(s.severity) ? s.severity : "med", title: String(s.title || ""), detail: String(s.detail || ""), items: (s.items || []).map(byName).filter(Boolean) }));
+    if (!qcAi.length) notify({ title: "🤖 The AI found nothing else to flag", ms: 2500 });
+  } catch (err) {
+    notify({ title: "AI review unavailable", body: err.message, kind: "err", ms: 6000 });
+  } finally { qcBusy = false; renderQC(); }
+}
+
+// ---------- ⓘ info labels: names of people, props and the location in the 3D view ----------
+const infoRoot = new THREE.Group();
+infoRoot.name = "infoLabels";
+scene.add(infoRoot);
+const INFO_SKIP = new Set(["cloud", "candle", "plate", "bottle"]);
+let infoQueued = false;
+function setInfo(on) {
+  ui.info = Boolean(on);
+  saveUI();
+  refreshInfo();
+  notify({ title: ui.info ? "ⓘ Info on" : "ⓘ Info off", body: ui.info ? "Names of people, props and the location are shown in the view (and burnt into renders with labels on)." : "", ms: 1800, tip: null });
+}
+function refreshInfoSoon() {
+  if (infoQueued) return;
+  infoQueued = true;
+  requestAnimationFrame(() => { infoQueued = false; refreshInfo(); });
+}
+function refreshInfo() {
+  for (const o of [...infoRoot.children]) infoRoot.remove(o);
+  $("#infoBtn")?.classList.toggle("on", ui.info);
+  for (const i of items) if (i.list === "characters" && i.obj.userData.label) i.obj.userData.label.visible = ui.info || (ui.labels && i.entry.show_label !== false);
+  const bar = $("#infoBar");
+  bar.hidden = !ui.info || !world || ui.mode === "board";
+  if (!ui.info || !world) return;
+  const many = world.objects.length > 80;
+  for (const it of items) {
+    if (it.list === "characters") continue;
+    let text, cls = "", pos;
+    if (it.list === "objects") {
+      const k = it.entry.kind;
+      if (INFO_SKIP.has(k) && (many || !it.entry.label)) continue;
+      const loc = WORLD_KINDS.has(k) && k !== "door" && k !== "window";
+      const rooms = world.objects.filter((o) => o.kind === "room").length;
+      text = (loc ? "📍 " : "") + (k === "room" && !it.entry.label && rooms === 1 && world.title ? world.title : itemLabel(it));
+      cls = loc ? "loc" : "";
+      const b = new THREE.Box3().setFromObject(it.obj);
+      pos = b.isEmpty() ? it.obj.position.clone() : new THREE.Vector3((b.min.x + b.max.x) / 2, b.max.y + 0.12, (b.min.z + b.max.z) / 2);
+    } else {
+      text = { crowds: `👥 ${it.entry.name} · ${it.entry.count}`, cameras: `🎥 ${it.entry.name}`, lights: `💡 ${it.entry.name}` }[it.list];
+      cls = it.list === "crowds" ? "crowd" : "cam";
+      pos = it.list === "crowds" ? new THREE.Vector3(it.entry.cx, heightAt(it.entry.cx, it.entry.cz) + 2.3, it.entry.cz) : it.obj.position.clone().add(new THREE.Vector3(0, 0.45, 0));
+    }
+    if (!text) continue;
+    const div = document.createElement("div");
+    div.className = "ilabel " + cls;
+    div.textContent = text;
+    const o = new CSS2DObject(div);
+    o.position.copy(pos);
+    o.userData.info = { kind: it.list === "objects" ? (cls === "loc" ? "loc" : "prop") : it.list, text: text.replace(/^(📍|👥|🎥|💡) /, "") };
+    infoRoot.add(o);
+  }
+  const env = world.environment;
+  const interior = env.ground === "studio" || world.objects.some((o) => o.kind === "room");
+  const rooms = world.objects.filter((o) => o.kind === "room").map((o) => o.label || "Room");
+  const people = world.characters.map((c) => c.name);
+  bar.replaceChildren(
+    h("b", {}, "📍 ", world.title || "Untitled location"),
+    h("span", {}, [interior ? "Interior" : "Exterior", env.sky, rooms.length ? rooms.join(", ") : null].filter(Boolean).join(" · ")),
+    h("span", {}, `${people.length ? `🧍 ${people.slice(0, 6).join(", ")}${people.length > 6 ? ` +${people.length - 6}` : ""}` : "No characters"} · 📦 ${world.objects.length} props & set · 🎥 ${world.cameras.length}`));
+}
+// far-away prop names fade out so a busy set stays readable
+function cullInfo() {
+  if (!ui.info || !infoRoot.children.length) return;
+  const reach = Math.max(18, viewCam.position.distanceTo(orbit.target) * 2.2);
+  for (const o of infoRoot.children) if (o.userData.info?.kind === "prop") o.visible = viewCam.position.distanceTo(o.position) < reach;
+}
+
+// ---------- side panels: tuck away while you work in the canvas, 📌 to keep them docked ----------
+const PANEL_NAMES = { lib: "library", insp: "inspector", chat: "chat" };
+const isPhone = () => innerWidth <= 760;
+function updateStageTop() { document.documentElement.style.setProperty("--stageTop", Math.round(stageEl.getBoundingClientRect().top) + "px"); }
+new ResizeObserver(updateStageTop).observe(document.getElementById("topWrap"));
+addEventListener("resize", updateStageTop);
+function applyPins() {
+  ui.pins ||= { lib: false, insp: false, chat: false };
+  const b = document.body;
+  b.classList.toggle("ah-lib", !ui.pins.lib);
+  b.classList.toggle("ah-insp", !ui.pins.insp);
+  $("#inspPin").classList.toggle("on", ui.pins.insp);
+  $("#chatPin").classList.toggle("on", ui.pins.chat);
+  $("#libPin")?.classList.toggle("on", ui.pins.lib);
+  if (ui.pins.chat) $("#chat").classList.remove("mini");
+  if (ui.pins.insp && innerWidth > 760 && innerWidth <= 1180) b.classList.add("insp-open"); // tablets: a pinned drawer stays open
+  updateStageTop();
+}
+function setPin(which, v) {
+  ui.pins[which] = v;
+  saveUI();
+  applyPins();
+  notify({ title: v ? `📌 ${PANEL_NAMES[which]} pinned` : `${PANEL_NAMES[which]}: auto-hide`, body: v ? "It stays in view." : "It tucks away while you work in the canvas and comes back when you need it.", ms: 2000, tip: null });
+}
+function openInspector() { document.body.classList.remove("focusMode"); document.body.classList.add("insp-open"); }
+function openChat() {
+  document.body.classList.remove("focusMode");
+  $("#chat").classList.remove("mini");
+  setTimeout(() => $("#prompt").focus(), 0);
+}
+// you went back to the canvas: unpinned panels slide away
+function tuckPanels() {
+  if (isPhone()) return;
+  if (!ui.pins.insp) document.body.classList.remove("insp-open");
+  if (!ui.pins.lib && ui.tab && ui.mode !== "board") { ui.tab = null; renderLib(); }
+  if (!ui.pins.chat && document.activeElement !== $("#prompt") && !$("#prompt").value.trim()) $("#chat").classList.add("mini");
+}
+function togglePanels() {
+  const on = !document.body.classList.contains("focusMode");
+  document.body.classList.toggle("focusMode", on);
+  notify({ title: on ? "Panels hidden" : "Panels back", body: on ? "Press \\ again to bring them back." : "", ms: 1500, tip: null });
+}
+let pressAt = null, tuckedThisPress = false;
+stageEl.addEventListener("pointerdown", (e) => { if (e.target === renderer.domElement) { pressAt = [e.clientX, e.clientY]; tuckedThisPress = false; } }, true);
+stageEl.addEventListener("pointermove", (e) => {
+  if (!pressAt || !e.buttons || tuckedThisPress) return;
+  if (Math.hypot(e.clientX - pressAt[0], e.clientY - pressAt[1]) > 6) { tuckedThisPress = true; tuckPanels(); }
+});
+addEventListener("pointerup", () => { pressAt = null; });
+$("#inspPin").onclick = () => setPin("insp", !ui.pins.insp);
+$("#chatPin").onclick = () => setPin("chat", !ui.pins.chat);
+$("#inspHandle").onclick = openInspector;
+$("#chatPill").onclick = openChat;
+$("#prompt").addEventListener("focus", () => $("#chat").classList.remove("mini"));
+function syncChatPill() {
+  const t = $("#chatPill .pillText");
+  if (!t) return;
+  t.textContent = sendCtl ? $("#busyText").textContent : ($("#lastMsg").textContent || "Describe a change or a new world…").slice(0, 90);
+}
+
+// ---------- nav buttons, magnet, QC ----------
+$("#zoomInBtn").onclick = () => zoomAt(0.7);
+$("#zoomOutBtn").onclick = () => zoomAt(1.45);
+$("#fitBtn").onclick = () => (selected ? focusOn(selected) : frameAll());
+$("#handBtn2").onclick = () => setHand(!hand);
+$("#infoBtn").onclick = () => setInfo(!ui.info);
+$("#qcBtn").onclick = () => openQC();
+function toggleMagnet() {
+  ui.magnet = ui.magnet === false;
+  saveUI();
+  $("#magnetBtn").classList.toggle("on", ui.magnet);
+  notify({ title: ui.magnet ? "🧲 Magnetic snap on" : "🧲 Magnetic snap off", body: ui.magnet ? "Walls and furniture click together edge to edge while you drag. Hold Ctrl/⌘ to place freely." : "Things move freely.", ms: 2500, tip: null });
+}
+$("#magnetBtn").onclick = toggleMagnet;
+applyPins();
+
 // Near plane follows the zoom: a tiny fixed near plane with a far plane in the thousands wastes depth
 // precision and makes floors, rugs and grid lines flicker (z-fighting).
 function fitDepthRange() {
@@ -2651,6 +3206,7 @@ function renderFrame() {
   renderer.setViewport(0, 0, W, H);
   if (shotView) {
     navGizmo?.setVisible(false);
+    navBtnsEl.hidden = true;
     const aspect = ASPECTS[shotView.entry.aspect] || 16 / 9;
     renderer.setClearColor(0x050608, 1);
     renderer.clear();
@@ -2673,7 +3229,10 @@ function renderFrame() {
   labelRenderer.render(scene, viewCam);
   navGizmo?.setVisible(true);
   navGizmo?.setTop(partMode ? 52 : 10);
+  navBtnsEl.hidden = false;
+  navBtnsEl.style.top = (partMode ? 52 : 10) + (isPhone() ? 80 : 100) + "px";
 }
+const navBtnsEl = document.getElementById("navBtns");
 
 const clock = new THREE.Clock();
 let frame = 0;
@@ -2697,6 +3256,7 @@ renderer.setAnimationLoop(() => {
   fitDepthRange();
   renderFrame();
   if (frame++ % 3 === 0) renderPreview();
+  if (frame % 6 === 0) cullInfo();
 });
 
 // ---------- context for the mode modules (video, board, home, MCP bridge) ----------
@@ -2721,6 +3281,7 @@ const app = {
   get pristine() { return pristine; }, set pristine(v) { pristine = v; },
   get savePending() { return savePending; }, flushSaves,
   get home() { return home; }, get tabs() { return tabs; },
+  qcRun: () => runQC(), qcFixAll: () => fixAll(),
   getAgent: async () => agent || (await agentReady),
   withBusy, busyText: (t) => ($("#busyText").textContent = t), modelChoice: () => $("#model").value,
   freshProject() { if (!pristine) startNewProjectTab(); pristine = false; },

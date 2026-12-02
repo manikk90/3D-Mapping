@@ -65,6 +65,10 @@ export function initBridge(app, env) {
       else { const it = find({ list, name, index }); if (Boolean(it.entry.locked) !== locked) app.toggleItemLock(it); }
       return app.world.locks;
     },
+    check_scene: ({ fix = false } = {}) => {
+      if (fix) app.qcFixAll();
+      return app.qcRun().map((f) => ({ severity: f.sev, problem: f.title, detail: f.detail, items: f.items.map((i) => (i.list === "objects" ? i.entry.label || i.entry.kind : i.entry.name)), auto_fix: f.fix?.label || null }));
+    },
     list_shots: () => app.world.cameras.map((entry, i) => describeShot({ world: app.world, entry, index: i, items: app.items, ctx: app.camCtx(), envRoot: app.envRoot, w: 1920, h: 1080 }).info),
     render_shot: ({ camera = 0, height = 720, labels = false }) => {
       const entry = typeof camera === "number" ? app.world.cameras[camera] : app.world.cameras.find((c) => c.name === camera);

@@ -7,7 +7,7 @@ import { SYSTEM, FORMAT } from "./public/prompt.js";
 import { PLAN_RULES, PLAN_FORMAT } from "./public/planner.js";
 
 export const SERVER_INFO = { name: "world-builder", version: "1.1.0" };
-export const INSTRUCTIONS = "World Builder is a 3D previs studio open in the user's browser. Read world_format before writing scenes yourself. To turn a story into a storyboard: plan it yourself and call set_board_plan (best), or call plan_board to let the app's own engine plan it. Use render_shot / storyboard to see results.";
+export const INSTRUCTIONS = "World Builder is a 3D previs studio open in the user's browser. Read world_format before writing scenes yourself. To turn a story into a storyboard: plan it yourself and call set_board_plan (best), or call plan_board to let the app's own engine plan it. Use render_shot / storyboard to see results, and check_scene to catch mistakes (floating or overlapping things, blocked cameras) after you build or move things. Locked items (the initial location is locked by default) cannot be moved or removed.";
 
 export function registerTools(server, call) {
   const text = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v, null, 2) }] });
@@ -103,9 +103,16 @@ export function registerTools(server, call) {
 
   server.registerTool("set_lock", {
     title: "Lock or unlock",
-    description: `Lock a group (${LOCK_GROUPS.join(", ")}, or "all") or one item, so neither people nor AI edits can change it.`,
+    description: `Lock a group (${LOCK_GROUPS.join(", ")}, or "all") or one item IN PLACE: it can't be moved or removed (by people or AI edits) but can still be recolored, resized or turned. "set" = the location (rooms, walls, buildings; locked by default), "env" = sky, sun and ambient light.`,
     inputSchema: { group: z.string().optional(), list: z.enum(["objects", "characters", "crowds", "cameras", "lights"]).optional(), name: z.string().optional(), index: z.number().int().optional(), locked: z.boolean() },
   }, guard(async (a) => text(await call("set_lock", a))));
+
+  server.registerTool("check_scene", {
+    title: "Scene check (QC)",
+    description: "Run the QC agent on the 3D scene: finds floating or sunk objects, overlapping furniture, things poking through walls, people standing inside props or sitting on air, gaps between walls, cameras blocked by walls, dark night scenes. Pass fix:true to apply every safe automatic fix first. Returns what is still wrong.",
+    inputSchema: { fix: z.boolean().optional() },
+    annotations: { readOnlyHint: false },
+  }, guard(async (a) => text(await call("check_scene", a))));
 
   server.registerTool("list_shots", {
     title: "Describe shots",

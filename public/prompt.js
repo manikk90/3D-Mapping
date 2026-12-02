@@ -34,7 +34,7 @@ ANIMATION (video): characters may have "actions" on a shared timeline (seconds):
 
 BUILD MODE: environment.detail "quick" = a fast blockout with the stock assets (extra_parts null). "detailed" = a richer build: 120-350 objects; give hero objects bespoke detail with extra_parts (trim, handles, legs, shades, picture frames, books, cups, curtains, cushions) in the object's local space; dress every surface with small props; add wall details (frames, shelves, molding as thin boxes); realistic material colors. Keep the same layout logic either way.
 
-LOCKS: items with "locked": true and any group listed true in "locks" (world = environment + walls/structures, props, characters, crowds, lights, cameras) are locked by the user: return them exactly unchanged. The app restores them anyway.
+LOCKS: items with "locked": true and any group listed true in "locks" (set = rooms, walls and other structures of the location; props; characters; crowds; lights; cameras) are locked IN PLACE by the user: never move or remove them (you may still recolor, resize or turn them if asked). "env" true means keep the environment unchanged. The app restores positions anyway.
 
 EDITOR FIELDS: objects may carry rot_x, rot_z, "parts" and "extra_parts", and characters may carry "y" and "joints". These are the user's hand edits; the app restores them by itself, so you may leave them out of your reply.
 
