@@ -119,7 +119,7 @@ claude mcp add world-builder -- node /path/to/world-builder/mcp-server.mjs
     "world-builder": {
       "command": "node",
       "args": ["/path/to/world-builder/mcp-server.mjs"],
-      "env": { "WB_URL": "http://localhost:5173" }
+      "env": { "WB_URL": "http://127.0.0.1:5173" }
     }
   }
 }

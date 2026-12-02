@@ -122,7 +122,7 @@ export function initHome(app) {
     "world-builder": {
       "command": "node",
       "args": ["/path/to/world-builder/mcp-server.mjs"],
-      "env": { "WB_URL": "http://localhost:5173" }
+      "env": { "WB_URL": "http://127.0.0.1:5173" }
     }
   }
 }`;
@@ -134,7 +134,7 @@ export function initHome(app) {
         h("li", {}, "Start the app: ", h("code", {}, "npm start"), " and keep http://localhost:5173 open."),
         h("li", {}, "Claude Code: ", h("code", {}, "claude mcp add world-builder -- node /path/to/world-builder/mcp-server.mjs"), " ", copy("claude mcp add world-builder -- node /path/to/world-builder/mcp-server.mjs")),
         h("li", {}, "Claude Desktop / Cursor / other clients: add this to the MCP config ", copy(snippet), h("pre", {}, snippet))),
-      h("div", { className: "note" }, "Tools: plan_board · set_board_plan · storyboard · world_format · board_plan_format · get_scene · set_scene · build_world · add_object · add_character · add_crowd · add_light · add_camera · update_item · remove_item · animate_character · set_lock · list_shots · render_shot · render_board."));
+      h("div", { className: "note" }, "Tools: plan_board · set_board_plan · storyboard · world_format · board_plan_format · get_scene · set_scene · build_world · add_object · add_character · add_crowd · add_light · add_camera · update_item · remove_item · animate_character · set_lock · check_scene · list_shots · render_shot · render_board."));
   }
 
   // ChatGPT (developer mode) and other web AI apps: remote MCP over a tunnel, with a one-click login.
