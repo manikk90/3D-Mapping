@@ -9,6 +9,7 @@ try { ({ chromium } = require("playwright")); } catch {
   process.exit(1);
 }
 const PORT = Number(process.env.TEST_PORT || 5299);
+const MOCK_PORT = PORT - 1; // a stand-in for auth.openai.com + api.openai.com (Continue with ChatGPT)
 const BASE = `http://127.0.0.1:${PORT}`;
 const ROOT = path.join(__dirname, "..");
 const results = [];
@@ -208,9 +209,108 @@ test("other websites can't drive the app (CORS / CSRF guards)", async () => {
   ok(!/\//.test(missing.error), "a 404 leaked a file path: " + missing.error);
 });
 
+
+// ---------------------------------------------------------------- mock OpenAI (sign-in + Responses API)
+const http = require("node:http");
+const crypto = require("node:crypto");
+const mock = { codes: new Map(), lastResponse: null, limit: false };
+function startMock() {
+  const jwt = (claims) => ["e30", Buffer.from(JSON.stringify(claims)).toString("base64url"), "sig"].join(".");
+  const server = http.createServer(async (req, res) => {
+    const u = new URL(req.url, "http://x");
+    let body = "";
+    for await (const c of req) body += c;
+    const json = (code, data) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(data)); };
+    if (u.pathname === "/api/accounts/authorize") {
+      const q = u.searchParams;
+      const ok = ["dynamic_agent_client", "oaiapp_mock"].includes(q.get("client_id")) && /resource\.invoke/.test(q.get("scope")) && /chatgpt\.tokens\.use\.direct/.test(q.get("scope"))
+        && q.get("code_challenge_method") === "S256" && /^http:\/\/127\.0\.0\.1:\d+\//.test(q.get("redirect_uri")) && q.get("resource") === "https://api.openai.com/v1"
+        && (q.get("client_id") !== "dynamic_agent_client" || (q.get("agent_name_hint") && /^urn:uuid:/.test(q.get("ext_agent_host_id"))));
+      if (!ok) return json(400, { error: "invalid_request" });
+      const code = "code_" + crypto.randomBytes(6).toString("hex");
+      mock.codes.set(code, { challenge: q.get("code_challenge"), redirect: q.get("redirect_uri"), nonce: q.get("nonce") });
+      res.writeHead(302, { location: `${q.get("redirect_uri")}?code=${code}&state=${encodeURIComponent(q.get("state"))}&client_id=oaiapp_mock` });
+      return res.end();
+    }
+    if (u.pathname === "/api/accounts/oauth/token") {
+      const f = new URLSearchParams(body);
+      if (f.get("grant_type") === "authorization_code") {
+        const c = mock.codes.get(f.get("code"));
+        mock.codes.delete(f.get("code"));
+        const pkce = c && crypto.createHash("sha256").update(f.get("code_verifier") || "").digest("base64url") === c.challenge;
+        if (!c || !pkce || f.get("client_id") !== "oaiapp_mock" || f.get("redirect_uri") !== c.redirect || !f.get("resource")) return json(400, { error: "invalid_grant" });
+        return json(200, { access_token: "at_1", refresh_token: "rt_1", expires_in: 3600, id_token: jwt({ email: "meera@example.com", name: "Meera", nonce: c.nonce }) });
+      }
+      if (f.get("grant_type") === "refresh_token" && f.get("refresh_token") === "rt_1") return json(200, { access_token: "at_2", refresh_token: "rt_2", expires_in: 3600 });
+      return json(400, { error: "invalid_grant" });
+    }
+    if (u.pathname === "/api/accounts/oauth/revoke") return json(200, {});
+    const authed = /^Bearer at_\d$/.test(req.headers.authorization || "");
+    if (u.pathname === "/v1/models") {
+      if (!authed) return json(401, { error: { message: "no" } });
+      return json(200, { data: [{ slug: "gpt-mock", display_name: "GPT Mock", visibility: "list" }, { slug: "internal", display_name: "Internal", visibility: "hidden" }] });
+    }
+    if (u.pathname === "/v1/responses") {
+      if (!authed) return json(401, { error: { message: "no" } });
+      const b = JSON.parse(body || "{}");
+      mock.lastResponse = b;
+      if (mock.limit) return json(429, { error: { code: "subscription_sharing_usage_limit_exceeded", message: "limit" } });
+      const { offlineWorld } = await import(path.join(ROOT, "public", "offline.js"));
+      const world = { ...offlineWorld("a small kitchen with a table and two chairs", {}), title: "GPT kitchen" };
+      const text = JSON.stringify(world);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(`event: response.created\ndata: ${JSON.stringify({ type: "response.created" })}\n\n`);
+      for (let i = 0; i < text.length; i += 700) res.write(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", delta: text.slice(i, i + 700) })}\n\n`);
+      res.write(`event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response: { status: "completed" } })}\n\n`);
+      return res.end();
+    }
+    json(404, {});
+  });
+  return new Promise((r) => server.listen(MOCK_PORT, "127.0.0.1", () => r(server)));
+}
+
+test("Continue with ChatGPT: sign in, pick a model, build on the ChatGPT plan", async (b) => {
+  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  page.errors = [];
+  page.on("pageerror", (e) => page.errors.push(e.message));
+  await page.goto(BASE, { waitUntil: "domcontentloaded", timeout: 90000 });
+  await page.waitForFunction(() => window.WB && WB.world && WB.app.hostEnv, null, { timeout: 90000 });
+  await page.click('#home button:has-text("AI & MCP")');
+  await page.click('label.radioRow:has-text("ChatGPT (your ChatGPT plan)") input');
+  await page.waitForSelector(".siwcBtn[data-oai-siwc-button]");
+  const [popup] = await Promise.all([ctx.waitForEvent("page"), page.click(".siwcBtn")]);
+  await popup.waitForLoadState("domcontentloaded");
+  ok(/ChatGPT connected/.test(await popup.textContent("h1")), "the callback page didn't confirm the sign-in");
+  await page.waitForSelector('.gptPanel select', { timeout: 15000 });
+  const panel = await page.textContent(".gptPanel");
+  ok(/meera@example\.com/.test(panel), "signed-in email not shown: " + panel);
+  ok(await page.$$eval(".gptPanel option", (o) => o.map((x) => x.value).join(",")) === "gpt-mock", "hidden models should be filtered out");
+  await page.click('#modal .btns button.primary:has-text("Save")');
+  await page.waitForSelector('#modal h3:has-text("using your ChatGPT plan")');
+  await page.click('#modal button:has-text("Got it")');
+  ok(/Using ChatGPT plan/.test(await page.textContent("#status")), "the composer doesn't say it uses the ChatGPT plan");
+  // the world is built by "ChatGPT"
+  await page.evaluate(() => WB.home.hide());
+  await page.evaluate(() => WB.send("a small kitchen with a table and two chairs"));
+  await page.waitForFunction(() => WB.world.title === "GPT kitchen", null, { timeout: 30000 });
+  const r = mock.lastResponse;
+  ok(r.stream === true && r.store === false && r.model === "gpt-mock" && typeof r.instructions === "string" && r.instructions.length > 100, "bad Responses request: " + JSON.stringify({ stream: r.stream, store: r.store, model: r.model }));
+  for (const k of ["temperature", "max_output_tokens", "top_p", "metadata", "user"]) ok(!(k in r), `sent an unsupported field: ${k}`);
+  ok(!JSON.stringify(r.input).includes('"role":"system"'), "sent a system-role message");
+  // plan limit reached: the fix is one click away
+  mock.limit = true;
+  await page.evaluate(() => WB.send("add a fridge").catch(() => {}));
+  await page.waitForSelector('#toasts .toast:has-text("ChatGPT plan limit reached") .toastDo', { timeout: 30000 });
+  mock.limit = false;
+  ok(!page.errors.length, page.errors.join("\n"));
+  await ctx.close();
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
-  const server = spawn(process.execPath, ["server.mjs"], { cwd: ROOT, env: { ...process.env, PORT: String(PORT) }, stdio: ["ignore", "ignore", "pipe"] });
+  const mockServer = await startMock();
+  const server = spawn(process.execPath, ["server.mjs"], { cwd: ROOT, env: { ...process.env, PORT: String(PORT), WB_OPENAI_AUTH: `http://127.0.0.1:${MOCK_PORT}`, WB_OPENAI_API: `http://127.0.0.1:${MOCK_PORT}/v1`, WB_DATA_DIR: require("node:fs").mkdtempSync(path.join(require("node:os").tmpdir(), "wb-test-")) }, stdio: ["ignore", "ignore", "pipe"] });
   let serverErr = "";
   server.stderr.on("data", (d) => (serverErr += d));
   let browser;
@@ -230,6 +330,7 @@ test("other websites can't drive the app (CORS / CSRF guards)", async () => {
   } finally {
     await browser?.close();
     server.kill();
+    mockServer.close();
   }
   const failed = results.filter((r) => !r[0]).length;
   console.log(`\n${results.length - failed}/${results.length} passed`);

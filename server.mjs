@@ -11,6 +11,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { registerTools, SERVER_INFO, INSTRUCTIONS } from "./mcp-tools.mjs";
 import { createRemote } from "./remote.mjs";
+import { createChatGPT, callbackPage } from "./chatgpt.mjs";
 import { offlineWorld } from "./public/offline.js";
 import { SYSTEM, FORMAT } from "./public/prompt.js";
 import { PROMPT_RULES, REVIEW_RULES } from "./public/agent-prompts.js";
@@ -98,7 +99,10 @@ function checkEngine(engine) {
   if (!engine?.base_url || !/^https?:\/\//.test(engine.base_url)) throw fail(400, "Set the model endpoint URL in ⚙ AI & MCP (for example http://localhost:11434/v1).");
   if (!engine.model) throw fail(400, "Set the model name in ⚙ AI & MCP.");
 }
+// engines other than the server's Claude key: "chatgpt" (the user's ChatGPT plan) or "custom" (OpenAI-compatible URL)
+const otherEngine = (engine) => engine?.type === "custom" || engine?.type === "chatgpt";
 async function customChat(engine, messages, { json = false } = {}) {
+  if (engine?.type === "chatgpt") return chatgpt.chat({ model: engine.model || null, messages });
   checkEngine(engine);
   const res = await fetch(engine.base_url.replace(/\/$/, "") + "/chat/completions", {
     method: "POST",
@@ -128,7 +132,7 @@ async function buildWithCustom({ prompt, current, image, detail, engine }) {
 }
 
 async function buildWorld(opts) {
-  if (opts.engine?.type === "custom") return buildWithCustom(opts);
+  if (otherEngine(opts.engine)) return buildWithCustom(opts);
   if (!client) return offlineWorld(opts.prompt, { current: opts.current, hasImage: Boolean(opts.image), detail: opts.detail });
   return buildWithClaude(opts);
 }
@@ -137,7 +141,7 @@ async function buildWorld(opts) {
 async function planBoard({ text, images = [], frames = 0, current = null, model, engine }) {
   images = (Array.isArray(images) ? images : []).slice(0, 5);
   const task = planTask({ text, frames, imageCount: images.length, current });
-  if (engine?.type === "custom") {
+  if (otherEngine(engine)) {
     const user = [...images.map((url) => ({ type: "image_url", image_url: { url } })), { type: "text", text: task }];
     const reply = await customChat(engine, [{ role: "system", content: PLAN_FORMAT }, { role: "user", content: images.length ? user : task }], { json: true });
     return normalizePlan(looseJson(reply), { frames });
@@ -159,7 +163,7 @@ async function planBoard({ text, images = [], frames = 0, current = null, model,
 // ---------- 🩺 AI scene review: screenshot + scene summary → suggestions ----------
 async function reviewScene({ image, summary, findings = [], model, engine }) {
   const task = `${REVIEW_RULES}\n\nSCENE SUMMARY:\n${JSON.stringify(summary).slice(0, 60000)}\n\nALREADY FOUND BY THE CHECKER:\n${findings.slice(0, 40).map((f) => "- " + f).join("\n") || "(nothing)"}`;
-  if (engine?.type === "custom") {
+  if (otherEngine(engine)) {
     const user = [...(image ? [{ type: "image_url", image_url: { url: image } }] : []), { type: "text", text: task }];
     return looseJson(await customChat(engine, [{ role: "user", content: image ? user : task }], { json: true }));
   }
@@ -199,6 +203,9 @@ async function bridgeCall(cmd, args) {
   return r.result;
 }
 
+// ---------- Continue with ChatGPT: the user's ChatGPT plan as the AI engine ----------
+const chatgpt = createChatGPT({ port: PORT });
+
 // ---------- remote MCP (ChatGPT developer mode and other web AI apps) ----------
 const remote = createRemote({ port: PORT, notifyApp: (msg) => { for (const c of bridge.clients.keys()) c.write(`data: ${JSON.stringify(msg)}\n\n`); } });
 async function handleMcp(req, res) {
@@ -223,7 +230,7 @@ async function handleMcp(req, res) {
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json" };
 const send = (res, status, data) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(data)); };
 
-const server = http.createServer(async (req, res) => {
+const handler = async (req, res) => {
   try {
     const full = new URL(req.url || "/", "http://localhost");
     let url;
@@ -242,6 +249,21 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { agent: hasKey, models: hasKey ? MODELS : ["offline-demo"], default_model: hasKey ? DEFAULT_MODEL : "offline-demo", kinds: KINDS, bridge: true, custom_engine: true, remote_mcp: true });
     }
     if (url === "/api/remote/status" && req.method === "GET") return send(res, 200, remote.status());
+    // --- Continue with ChatGPT ---
+    if (url === "/api/chatgpt/status" && req.method === "GET") {
+      const st = chatgpt.status();
+      if (st.connected) try { st.models = await chatgpt.models(); } catch (e) { st.models = []; st.error = e.message; if (e.status === 401) st.connected = false; }
+      return send(res, 200, st);
+    }
+    if (url === "/api/chatgpt/login" && req.method === "POST") return send(res, 200, { url: chatgpt.loginUrl() });
+    if (url === "/api/chatgpt/logout" && req.method === "POST") { await chatgpt.logout(); return send(res, 200, chatgpt.status()); }
+    if (url === "/auth/chatgpt/callback" && req.method === "GET") {
+      let page;
+      try { const user = await chatgpt.callback(full.searchParams); page = callbackPage({ ok: true, user }); console.log(`[chatgpt] signed in${user?.email ? " as " + user.email : ""}`); }
+      catch (e) { page = callbackPage({ ok: false, error: e.message }); }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" });
+      return res.end(page);
+    }
     if (url === "/api/remote/approve" && req.method === "POST") { const b = await readBody(req, 4096); return send(res, 200, { ok: remote.approve(String(b.req || ""), Boolean(b.allow)) }); }
     if (url === "/api/remote/revoke" && req.method === "POST") { remote.revokeAll(); return send(res, 200, remote.status()); }
     if (url === "/api/remote/new-code" && req.method === "POST") { remote.rotatePairing(); return send(res, 200, remote.status()); }
@@ -251,7 +273,7 @@ const server = http.createServer(async (req, res) => {
       const chosen = MODELS.includes(model) ? model : DEFAULT_MODEL;
       const t0 = Date.now();
       const world = normalizeWorld(await buildWorld({ prompt, current: current || null, image: image || null, model: chosen, detail, engine }));
-      const who = engine?.type === "custom" ? `custom:${engine.model}` : hasKey ? chosen : "offline";
+      const who = otherEngine(engine) ? `${engine.type}:${engine.model || "default"}` : hasKey ? chosen : "offline";
       console.log(`[build] ${((Date.now() - t0) / 1000).toFixed(1)}s ${who} ${detail || "quick"} objs=${world.objects.length} chars=${world.characters.length} cams=${world.cameras.length}${image ? " +image" : ""}  "${prompt.slice(0, 60)}"`);
       return send(res, 200, world);
     }
@@ -271,7 +293,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && url === "/api/prompt") {
       const { shot, engine } = await readBody(req, 1024 * 1024);
       const ask = `${PROMPT_RULES}\n\nSHOT JSON:\n${JSON.stringify(shot)}`;
-      if (engine?.type === "custom") return send(res, 200, { text: (await customChat(engine, [{ role: "user", content: ask }])).trim() });
+      if (otherEngine(engine)) return send(res, 200, { text: (await customChat(engine, [{ role: "user", content: ask }])).trim() });
       if (!client) throw fail(400, "No API key on the server");
       const msg = await client.messages.create({ model: DEFAULT_MODEL, max_tokens: 4000, output_config: { effort: "low" }, messages: [{ role: "user", content: ask }] });
       if (msg.stop_reason === "refusal") throw new Error("The model declined to write this prompt.");
@@ -318,13 +340,17 @@ const server = http.createServer(async (req, res) => {
     const message = err.code === "ENOENT" ? "Not found" : err.status || err instanceof Anthropic.APIError ? err.message : "Server error";
     if (!res.headersSent) send(res, status, { error: message });
   }
-});
+};
+const server = http.createServer(handler);
+
 
 server.on("error", (err) => {
   if (err.code === "EADDRINUSE") console.error(`Port ${PORT} is already in use: World Builder may already be running (open http://localhost:${PORT}), or start it on another port with PORT=5174 npm start.`);
   else console.error(err.message);
   process.exit(1);
 });
+// "localhost" resolves to ::1 first in some browsers and tools: answer on the IPv6 loopback too
+if (HOST === "127.0.0.1") { const v6 = http.createServer(handler); v6.on("error", () => {}); v6.listen(PORT, "::1"); }
 server.listen(PORT, HOST, () => {
   console.log(`World Builder → http://localhost:${PORT}${HOST === "127.0.0.1" ? "" : `  (listening on ${HOST})`}`);
   console.log(hasKey ? `Agent: ${DEFAULT_MODEL} (effort ${EFFORT})` : "No ANTHROPIC_API_KEY — offline demo, or pick a local model in ⚙ AI & MCP.");
