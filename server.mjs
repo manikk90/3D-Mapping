@@ -1,6 +1,7 @@
 import http from "node:http";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { extname, join, normalize } from "node:path";
+import { extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
@@ -16,6 +17,9 @@ import { PROMPT_RULES, REVIEW_RULES } from "./public/agent-prompts.js";
 import { KINDS as ALL_KINDS, POSES, CAMERA_MOVES } from "./public/catalog.js";
 
 const PORT = Number(process.env.PORT || 5173);
+// Loopback only by default: the editor and its APIs are for this computer; the tunnel (cloudflared / ngrok)
+// connects to localhost anyway. Set HOST=0.0.0.0 only if you really want the LAN to reach it.
+const HOST = process.env.HOST || "127.0.0.1";
 const MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
 const DEFAULT_MODEL = process.env.MODEL || "claude-opus-5-5";
 const EFFORT = process.env.EFFORT || "medium";
@@ -26,21 +30,28 @@ const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const JSON_FORMAT = FORMAT.replace("{KINDS}", ALL_KINDS.join(", ")).replace("{POSES}", POSES.join(", ")).replace("{MOVES}", CAMERA_MOVES.join(", "));
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
+// Read the whole body as UTF-8 (chunks are joined as bytes first, so Hindi / emoji split across chunks survive).
+async function readRaw(req, limit) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw fail(413, "Request too large");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
 // JSON or form-encoded (OAuth token requests are form-encoded).
 async function readAny(req, limit = 1024 * 1024) {
-  let raw = "";
-  for await (const chunk of req) { raw += chunk; if (raw.length > limit) throw fail(413, "Request too large"); }
+  const raw = await readRaw(req, limit);
   if (!raw) return {};
   if (/application\/x-www-form-urlencoded/i.test(req.headers["content-type"] || "")) return Object.fromEntries(new URLSearchParams(raw));
   try { return JSON.parse(raw); } catch { return Object.fromEntries(new URLSearchParams(raw)); }
 }
 async function readBody(req, limit = 8 * 1024 * 1024) {
-  let body = "";
-  for await (const chunk of req) {
-    body += chunk;
-    if (body.length > limit) throw fail(413, "Request too large");
-  }
-  return body ? JSON.parse(body) : {};
+  const body = await readRaw(req, limit);
+  if (!body) return {};
+  try { return JSON.parse(body); } catch { throw fail(400, "The request body isn't valid JSON."); }
 }
 function taskText({ prompt, current, image, detail }) {
   const d = detail === "detailed" ? "detailed" : "quick";
@@ -167,19 +178,21 @@ async function reviewScene({ image, summary, findings = [], model, engine }) {
 }
 
 // ---------- MCP bridge: the MCP server forwards tool calls to the open browser tab ----------
-const bridge = { clients: new Set(), pending: new Map(), seq: 0, calls: 0 };
+// Each open tab gets a secret when it subscribes; a result is only accepted from the tab the command went to.
+const bridge = { clients: new Map(), pending: new Map(), calls: 0 };
 function bridgeSend(cmd, args) {
   const target = [...bridge.clients].at(-1);
   if (!target) throw fail(503, `World Builder isn't open. Start it (npm start) and open http://localhost:${PORT} in a browser.`);
-  const id = ++bridge.seq;
+  const [res, token] = target;
+  const id = randomUUID();
   bridge.calls++;
-  target.write(`data: ${JSON.stringify({ id, cmd, args })}\n\n`);
+  res.write(`data: ${JSON.stringify({ id, cmd, args })}\n\n`);
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { bridge.pending.delete(id); reject(fail(504, "The app didn't answer in time.")); }, 120000);
-    bridge.pending.set(id, { resolve, reject, timer });
+    bridge.pending.set(id, { resolve, reject, timer, token });
   });
 }
-setInterval(() => { for (const c of bridge.clients) c.write(": keep-alive\n\n"); }, 20000).unref();
+setInterval(() => { for (const c of bridge.clients.keys()) c.write(": keep-alive\n\n"); }, 20000).unref();
 async function bridgeCall(cmd, args) {
   const r = await bridgeSend(cmd, args);
   if (!r.ok) throw new Error(r.error || "The app reported an error.");
@@ -187,20 +200,21 @@ async function bridgeCall(cmd, args) {
 }
 
 // ---------- remote MCP (ChatGPT developer mode and other web AI apps) ----------
-const remote = createRemote({ notifyApp: (msg) => { for (const c of bridge.clients) c.write(`data: ${JSON.stringify(msg)}\n\n`); } });
+const remote = createRemote({ port: PORT, notifyApp: (msg) => { for (const c of bridge.clients.keys()) c.write(`data: ${JSON.stringify(msg)}\n\n`); } });
 async function handleMcp(req, res) {
   const auth = remote.authorize(req);
   if (!auth.ok) {
     res.writeHead(401, { "content-type": "application/json", "www-authenticate": remote.challenge(req), "access-control-allow-origin": "*", "access-control-expose-headers": "www-authenticate" });
     return res.end(JSON.stringify({ error: "unauthorized", error_description: "Log in to World Builder first (OAuth)." }));
   }
-  if (req.method !== "POST") { res.writeHead(405, { allow: "POST", "access-control-allow-origin": "*" }); return res.end(); }
+  const cors = auth.local ? {} : { "access-control-allow-origin": "*" }; // web AI apps hold a token; local callers need no CORS
+  if (req.method !== "POST") { res.writeHead(405, { allow: "POST", ...cors }); return res.end(); }
   const body = await readBody(req, 16 * 1024 * 1024);
   const mcp = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS });
   registerTools(mcp, bridgeCall);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   res.on("close", () => { transport.close().catch(() => {}); mcp.close().catch(() => {}); });
-  res.setHeader("access-control-allow-origin", "*");
+  if (!auth.local) res.setHeader("access-control-allow-origin", "*");
   await mcp.connect(transport);
   await transport.handleRequest(req, res, body);
   if (!auth.local) console.log(`[mcp] ${auth.client}: ${Array.isArray(body) ? body.map((m) => m.method).join(",") : body?.method}${body?.params?.name ? " " + body.params.name : ""}`);
@@ -212,9 +226,16 @@ const send = (res, status, data) => { res.writeHead(status, { "content-type": "a
 const server = http.createServer(async (req, res) => {
   try {
     const full = new URL(req.url || "/", "http://localhost");
-    const url = full.pathname;
+    let url;
+    try { url = normalize(decodeURIComponent(full.pathname)).replace(/\\/g, "/"); } catch { throw fail(400, "Bad address"); }
     // Through a tunnel only the MCP endpoint and its login are reachable; the editor and its APIs stay on this computer.
     if (!remote.isLocal(req) && !remote.PUBLIC(url)) return send(res, 403, { error: "World Builder only shares its MCP endpoint over the network." });
+    // Other websites open in your browser must not drive the app (CSRF): its APIs only answer the app's own page,
+    // and only JSON posts (a cross-site page can't send those without a preflight, which we never approve).
+    if (url.startsWith("/api/")) {
+      if (remote.foreignOrigin(req)) return send(res, 403, { error: "Requests from other websites are blocked." });
+      if (req.method === "POST" && !/^application\/json\b/i.test(req.headers["content-type"] || "")) return send(res, 415, { error: "Send JSON (content-type: application/json)." });
+    }
     if (await remote.handle(req, res, full, () => readAny(req))) return;
     if (url === "/mcp") return await handleMcp(req, res);
     if (req.method === "GET" && url === "/api/status") {
@@ -264,8 +285,9 @@ const server = http.createServer(async (req, res) => {
     // --- MCP bridge ---
     if (req.method === "GET" && url === "/api/bridge/events") {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
-      res.write(": connected\n\n");
-      bridge.clients.add(res);
+      const token = randomUUID();
+      res.write(`data: ${JSON.stringify({ hello: token })}\n\n`);
+      bridge.clients.set(res, token);
       req.on("close", () => bridge.clients.delete(res));
       return;
     }
@@ -276,27 +298,35 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, await bridgeSend(cmd, args || {}));
     }
     if (req.method === "POST" && url === "/api/bridge/result") {
-      const { id, ok, result, error } = await readBody(req, 40 * 1024 * 1024);
+      const { id, ok, result, error, token } = await readBody(req, 40 * 1024 * 1024);
       const p = bridge.pending.get(id);
-      if (p) { clearTimeout(p.timer); bridge.pending.delete(id); p.resolve(ok ? { ok: true, result } : { ok: false, error }); }
+      if (!p || p.token !== token) return send(res, 404, { error: "No such call." });
+      clearTimeout(p.timer); bridge.pending.delete(id); p.resolve(ok ? { ok: true, result } : { ok: false, error });
       return send(res, 200, { ok: true });
     }
     // --- static files ---
-    const path = normalize(decodeURIComponent(url)).replace(/^(\.\.[/\\])+/, "");
+    const path = url.replace(/^(\.\.\/)+/, "");
     const file = join(PUBLIC, path === "/" ? "index.html" : path);
-    if (!file.startsWith(PUBLIC)) throw fail(403, "forbidden");
+    if (!file.startsWith(PUBLIC + sep) && file !== PUBLIC) throw fail(403, "forbidden");
     const data = await readFile(file);
     res.writeHead(200, { "content-type": MIME[extname(file)] || "application/octet-stream" });
     res.end(data);
   } catch (err) {
     const status = err.status || (err.code === "ENOENT" ? 404 : err instanceof Anthropic.APIError ? err.status || 502 : 500);
     console.error("[error]", err.message);
-    if (!res.headersSent) send(res, status, { error: err.message });
+    // never echo file paths or internals; known errors carry a status and a message meant for the user
+    const message = err.code === "ENOENT" ? "Not found" : err.status || err instanceof Anthropic.APIError ? err.message : "Server error";
+    if (!res.headersSent) send(res, status, { error: message });
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`World Builder → http://localhost:${PORT}`);
+server.on("error", (err) => {
+  if (err.code === "EADDRINUSE") console.error(`Port ${PORT} is already in use: World Builder may already be running (open http://localhost:${PORT}), or start it on another port with PORT=5174 npm start.`);
+  else console.error(err.message);
+  process.exit(1);
+});
+server.listen(PORT, HOST, () => {
+  console.log(`World Builder → http://localhost:${PORT}${HOST === "127.0.0.1" ? "" : `  (listening on ${HOST})`}`);
   console.log(hasKey ? `Agent: ${DEFAULT_MODEL} (effort ${EFFORT})` : "No ANTHROPIC_API_KEY — offline demo, or pick a local model in ⚙ AI & MCP.");
   console.log(`MCP: add "npm run mcp" (node mcp-server.mjs) to your MCP client; it drives the open browser tab through this server.`);
   console.log(`ChatGPT / web AI apps: run "npm run tunnel" and add <tunnel URL>/mcp as a connector with OAuth (details in ⚙ AI & MCP).`);

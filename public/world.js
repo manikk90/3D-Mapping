@@ -365,7 +365,8 @@ export function buildWorld(world, scene, renderer) {
   const sun = new THREE.DirectionalLight(sunCfg.color, sunCfg.intensity);
   sun.position.copy(sunDirection(sunCfg.azimuth, sunCfg.elevation).multiplyScalar(Math.max(size * 0.8, 30)));
   sun.castShadow = sunCfg.shadows !== false;
-  sun.shadow.mapSize.set(4096, 4096);
+  const res = size <= 60 ? 2048 : 4096; // a room doesn't need a city's shadow resolution (texels stay ~2 cm)
+  sun.shadow.mapSize.set(res, res);
   const half = size * 0.6;
   Object.assign(sun.shadow.camera, { left: -half, right: half, top: half, bottom: -half, near: 1, far: Math.max(size * 3, 100) });
   sun.shadow.bias = -0.0005;

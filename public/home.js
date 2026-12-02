@@ -141,7 +141,7 @@ export function initHome(app) {
   function chatgptSection(env) {
     const head = [h("div", { className: "sub" }, "ChatGPT & web AI apps (remote MCP)"),
       h("p", { className: "note" }, "ChatGPT (developer mode) and other web AI apps can drive World Builder through a tunnel, with a one-click login. They can plan boards, build scenes and render shots, and ChatGPT can turn rendered frames into images in the same chat.")];
-    const post = (u) => fetch(u, { method: "POST" }).then((r) => r.json());
+    const post = (u) => fetch(u, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).then((r) => r.json());
     const copyBtn = (t) => h("button", { className: "link", onclick: async (e) => { try { await navigator.clipboard.writeText(t); e.target.textContent = "Copied"; } catch { e.target.textContent = "Select and copy"; } } }, "Copy");
     if (env.host !== "server") {
       const setup = "git clone https://github.com/manikk90/3D-Mapping.git\ncd 3D-Mapping\nnpm install\nnpm start";

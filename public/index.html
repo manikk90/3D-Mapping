@@ -16,7 +16,7 @@
     --glass-press: rgba(255, 255, 255, 0.12);
     --stroke: rgba(255, 255, 255, 0.09);
     --stroke-hi: rgba(255, 255, 255, 0.18);
-    --text: #eef0f6; --dim: #9aa1b4; --faint: #6b7286;
+    --text: #eef0f6; --dim: #9aa1b4; --faint: #8a91a6;
     --accent: #8b7cff; --accent-2: #4fd1c5; --warm: #ffb86b; --danger: #ff8a9a;
     --grad: linear-gradient(135deg, #8b7cff 0%, #6a8dff 55%, #4fd1c5 120%);
     --font: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -559,6 +559,21 @@
     body.ah-lib:not([data-mode=board]) #app.lib-open { grid-template-columns: 70px minmax(0, 1fr); grid-template-areas: "top top" "rail stage"; }
     #insp { top: var(--stageTop, 70px); }
   }
+
+  #previewWrap.collapsed #preview, #previewWrap.collapsed .btns, #previewWrap.collapsed #previewCam { display: none !important; }
+  /* ---- audit fixes: video layout, touch targets, focus, reduced motion (keep last) ---- */
+  body[data-mode=video].ah-insp #insp { bottom: max(var(--gap), 46vh); }
+  :focus-visible { outline: 2px solid #b9b0ff; outline-offset: 2px; }
+  #modalBox:focus { outline: none; }
+  @media (max-width: 760px) { #toasts { bottom: calc(84px + env(safe-area-inset-bottom, 0px)); } }
+  @media (pointer: coarse) {
+    #top .group button, #top > button, .tabX, .tabPlus, .pinBtn, #inspClose, #selBar button, #navBtns button, .seg button { min-width: 40px; min-height: 40px; }
+    input[type=checkbox] { width: 22px; height: 22px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; animation-iteration-count: 1 !important; }
+    .card:hover { transform: none !important; }
+  }
 </style>
 <script type="importmap">
 { "imports": {
@@ -592,7 +607,7 @@
       <button id="modeBtn" title="Orbit / Fly (F)">🛰 <span class="lbl">Orbit</span></button>
       <button data-view="hero" title="Reset view (1)">⌂</button>
       <button data-view="iso" title="Isometric (2)">◇</button>
-      <button data-view="top" title="Top (3)">⬇</button>
+      <button data-view="top" title="Top view (3)">⊤</button>
       <button data-view="ground" title="Walk (4)">🚶</button>
     </div>
     <div class="group">
@@ -691,7 +706,7 @@
 
   <aside id="insp" class="panel">
     <section id="previewWrap">
-      <h3>📷 Camera preview <select id="previewCam" style="margin-left:auto;max-width:140px;width:auto"></select><button id="inspPin" class="pinBtn" title="Pin the inspector (keep it docked)">📌</button><button id="inspClose" title="Close">✕</button></h3>
+      <h3><span id="previewTitle">📷 Camera preview</span> <select id="previewCam" style="margin-left:auto;max-width:140px;width:auto"></select><button id="inspPin" class="pinBtn" title="Pin the inspector (keep it docked)">📌</button><button id="inspClose" title="Close">✕</button></h3>
       <canvas id="preview" width="532" height="300"></canvas>
       <div class="btns">
         <button id="enterCam">⛶ Enter camera view</button>
@@ -702,7 +717,7 @@
   </aside>
 </div>
 
-<div id="modal"><div class="box panel" id="modalBox"></div></div>
+<div id="modal"><div class="box panel" id="modalBox" role="dialog" aria-modal="true" aria-label="Dialog"></div></div>
 <div id="toasts" aria-live="polite"></div>
 <input type="file" id="jsonFile" accept=".json" hidden />
 

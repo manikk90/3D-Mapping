@@ -684,6 +684,7 @@ export function initBoard(app) {
   }
 
   return {
+    get busy() { return working; },
     enter() { drawOverlay(); const fs = sceneFrames(st.active); if (activeScene()?.built && fs.length && fs.some((f) => !renders.has(f.id))) renderScene(st.active); },
     leave() { if (overlay) overlay.hidden = true; },
     renderPanel, refreshPanel() { if (panelEl && app.ui.tab === "board") renderPanel(panelEl); },

@@ -36,9 +36,16 @@ export function initTabs(app) {
     ui.tabs.splice(i < 0 ? ui.tabs.length : i + 1, 0, id);
     app.saveUI();
   }
+  // While the AI is building into this project, switching would send its result to the wrong one.
+  function busy() {
+    if (!app.busy) return false;
+    app.notify({ title: "⏳ Still building", body: "Wait for the AI to finish (or press Stop) before switching projects.", ms: 3000 });
+    return true;
+  }
   // Open a stored project in a tab (or switch to it if it's already open).
   function open(id) {
     if (id === ui.project) { if (app.home.open) app.home.hide(); return; } // no repaint: keeps double-click to rename working
+    if (busy()) return;
     const w = id && (stash.get(id)?.world || loadProject(id));
     if (!w) { app.notify({ title: "Couldn't open that project", body: "Its data is missing from this browser.", kind: "err" }); drop(id); return; }
     app.flushSaves();
@@ -53,6 +60,7 @@ export function initTabs(app) {
   }
   // A new project in a new tab (templates, blank, story boards, new AI builds, loaded files).
   function openNew(world, mode = ui.mode === "home" ? "previs" : ui.mode) {
+    if (busy()) return;
     app.flushSaves();
     const prev = ui.project;
     remember();
@@ -80,6 +88,7 @@ export function initTabs(app) {
   function close(id) {
     const i = ui.tabs.indexOf(id);
     if (i < 0) return;
+    if (id === ui.project && busy()) return;
     if (id !== ui.project) { drop(id); render(); return; }
     app.flushSaves();
     const next = ui.tabs[i + 1] || ui.tabs[i - 1];

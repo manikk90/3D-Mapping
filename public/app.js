@@ -49,8 +49,14 @@ function h(tag, props = {}, ...kids) {
     else el.setAttribute(k, v);
   }
   for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : document.createTextNode(kid));
+  if (tag === "button") nameIconButton(el);
   return el;
 }
+// screen readers read "button ⌂"; an icon-only button gets its tooltip as its name
+function nameIconButton(b) {
+  if (b.title && !b.hasAttribute("aria-label") && !/[A-Za-z\u0900-\u097F]{3}/.test(b.textContent)) b.setAttribute("aria-label", b.title.split(" (")[0]);
+}
+document.querySelectorAll("button").forEach(nameIconButton);
 
 // ---------- prefs (per viewer, not part of the world) ----------
 const ui = { labels: true, grid: true, exposure: 1, tab: null, history: false, hoverSelect: true, snap: false, magnet: true, info: false, qcAuto: true, pins: { lib: false, insp: false, chat: false }, tips: true, mode: "previs", detail: "quick", engine: { type: "default" }, project: null };
@@ -207,8 +213,10 @@ function restore(snap) {
   persist();
   refreshChrome();
 }
-function undo() { if (!undoStack.length) return; redoStack.push(lastSnap); restore(undoStack.pop()); }
-function redo() { if (!redoStack.length) return; undoStack.push(lastSnap); restore(redoStack.pop()); }
+// a nudge / turn commits 300 ms later: flush it first so undo steps back exactly one edit
+const flushNudge = () => { if (commitTimer) { clearTimeout(commitTimer); commitTimer = 0; commit(); } };
+function undo() { flushNudge(); if (!undoStack.length) return; redoStack.push(lastSnap); restore(undoStack.pop()); }
+function redo() { flushNudge(); if (!redoStack.length) return; undoStack.push(lastSnap); restore(redoStack.pop()); }
 $("#undoBtn").onclick = undo;
 $("#panelBtn").onclick = () => document.body.classList.toggle("insp-open");
 $("#inspClose").onclick = () => document.body.classList.remove("insp-open");
@@ -237,7 +245,7 @@ function setWorld(w, { keepCamera = false, resetHistory = true } = {}) {
   viewCam.far = Math.max(size * 20, 500);
   viewCam.updateProjectionMatrix();
   orbit.maxDistance = size * 2.5;
-  if (grid) scene.remove(grid);
+  if (grid) { scene.remove(grid); grid.geometry.dispose(); grid.material.dispose(); }
   grid = new THREE.GridHelper(size, Math.min(200, Math.round(size)), 0x555a66, 0x3a3e46);
   grid.material.transparent = true; grid.material.opacity = 0.35;
   grid.position.y = 0.002; // under room floors (top 4.5 mm), just above bare ground
@@ -311,11 +319,12 @@ function rebuildItems() {
   previewItem = find(keepPreview) || items.find((i) => i.list === "cameras") || null;
   if (shotView) shotView = find(keepShot);
   if (partMode) { partMode = null; selPart = null; $("#partBanner").hidden = true; }
-  if (selected && !shotView) { tc.attach(selected.obj); if (selected.list === "characters") selected.obj.userData.label.element.classList.add("sel"); }
+  if (selected && !shotView) { if (gizmoAllowed(selected)) tc.attach(selected.obj); else tc.detach(); if (selected.list === "characters") selected.obj.userData.label.element.classList.add("sel"); }
   updateSelBox();
 }
 
 function rebuildItem(it) {
+  if (!items.includes(it)) return; // a stale item (the world was rebuilt meanwhile): adding its mesh would leave a ghost
   const attached = tc.object === it.obj;
   itemsRoot.remove(it.obj);
   dispose(it.obj);
@@ -334,7 +343,7 @@ function refreshRigs() {
     it.obj = it.list === "lights" ? buildLight(it.entry, ctx, selected === it) : buildRig(it.entry, ctx, selected === it);
     it.obj.userData.item = true;
     itemsRoot.add(it.obj);
-    if (selected === it && !shotView) tc.attach(it.obj);
+    if (selected === it && !shotView && gizmoAllowed(it)) tc.attach(it.obj);
   }
 }
 
@@ -342,6 +351,9 @@ function dispose(obj) {
   obj.traverse((o) => {
     if (o.isCSS2DObject) o.element.remove();
     o.geometry?.dispose();
+    if (o.isLight) o.dispose?.(); // frees the shadow map (a 4096² sun map is ~100 MB of GPU memory)
+    // canvas textures are made per object (skyscraper windows, room tiles); shared materials are left alone
+    for (const m of [].concat(o.material || [])) if (m.map?.isCanvasTexture) m.map.dispose();
   });
 }
 
@@ -443,7 +455,7 @@ function enforceLocks(prev, next) {
   next.locks = { ...L };
   let reverted = 0;
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  if (L.env && !same(next.environment, prev.environment)) { next.environment = prev.environment; reverted++; }
+  if (L.env && !same({ ...next.environment, detail: 0 }, { ...prev.environment, detail: 0 })) { next.environment = { ...prev.environment, detail: next.environment.detail }; reverted++; }
   const POS = { characters: ["x", "y", "z"], cameras: ["x", "y", "z"], lights: ["x", "y", "z"], crowds: ["cx", "cz"] };
   const pin = (fresh, old, keys) => {
     if (keys.some((k) => Math.abs((fresh[k] || 0) - (old[k] || 0)) > 0.05)) reverted++;
@@ -675,7 +687,7 @@ hoverBox.visible = false;
 scene.add(hoverBox);
 const SURFACE_KINDS = new Set(["room", "table", "chair", "sofa", "bed", "shelf", "cabinet", "box", "cylinder", "wall", "bridge", "road", "rug", "tv", "fence"]);
 const SEATS = new Set(["chair", "sofa", "bed"]);
-let hoverItem = null, hoverTimer = 0;
+let hoverItem = null, hoverTimer = 0, hoverBoxFor = null;
 let drag = null;     // { it, mode, grab, plane, start, startY, moved }
 let placing = null;  // { it }
 let clipboard = null;
@@ -704,7 +716,8 @@ function setHover(it, e, label) {
   }
   const box = partMode ? label?.obj : it && it !== selected && !RIG_LISTS.includes(it.list) ? it.obj : null;
   hoverBox.visible = Boolean(box);
-  if (box) hoverBox.setFromObject(box);
+  if (box && box !== hoverBoxFor) hoverBox.setFromObject(box); // recompute only when the hovered thing changes
+  hoverBoxFor = box;
   showTip(label?.text ?? (it ? `${itemLabel(it)}${it === selected ? " · drag to move · Shift+drag up/down" : ui.hoverSelect ? "" : " · click to select"}` : ""), e);
 }
 
@@ -718,6 +731,13 @@ function surfaceHit(ray, exclude) {
     if (!hit.face || !hit.object.visible) continue;
     const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
     if (n.y > 0.5) return { point: hit.point.clone(), owner: ownerOf(hit.object) };
+    // a wall in the way: stop at its foot on your side instead of dropping things behind it
+    const owner = ownerOf(hit.object);
+    if (Math.abs(n.y) < 0.3 && owner && ["room", "wall", "house", "hut", "tower", "skyscraper", "fence"].includes(owner.entry.kind)) {
+      const back = new THREE.Vector3(n.x, 0, n.z).normalize().multiplyScalar(0.35);
+      const p = hit.point.clone().add(back);
+      return { point: p.setY(heightAt(p.x, p.z) + (owner.entry.kind === "room" ? 0.0045 : 0)), owner: owner.entry.kind === "room" ? owner : null };
+    }
   }
   const p = new THREE.Vector3();
   if (ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), p)) return { point: p.setY(heightAt(p.x, p.z)), owner: null };
@@ -752,8 +772,18 @@ function settleCharacter(it, owner) {
   return false;
 }
 
+let hoverEvent = null;
 stageEl.addEventListener("pointermove", (e) => {
   if (e.pointerType === "touch" || mode !== "orbit" || shotView || hand) return;
+  if (!drag && !placing && !e.buttons) { // hover picking: once per animation frame, not on every mouse event
+    if (!hoverEvent) requestAnimationFrame(() => { const ev = hoverEvent; hoverEvent = null; if (ev) hoverAt(ev); });
+    hoverEvent = e;
+    return;
+  }
+  hoverAt(e);
+});
+function hoverAt(e) {
+  if (mode !== "orbit" || shotView || hand) return;
   if (placing) { followPlacing(e); return; }
   const ray = rayFrom(e);
   if (drag) { dragMove(e, ray); return; }
@@ -767,7 +797,7 @@ stageEl.addEventListener("pointermove", (e) => {
   const hit = pickItem(hits);
   if (hit && isLocked(hit) && hit !== selected) { setHover(hit, e, { obj: null, text: `🔒 ${itemLabel(hit)} · locked in place (click to select)` }); return; }
   setHover(hit, e);
-});
+}
 stageEl.addEventListener("pointerleave", () => { setHover(null); });
 function followPlacing(e) {
   const ray = rayFrom(e);
@@ -1023,6 +1053,7 @@ stageEl.addEventListener("wheel", (e) => {
 
 const savedLeft = orbit.mouseButtons.LEFT;
 function startPlacing(list, entry) {
+  if (hand) setHand(false);
   if (!canHover || shotView) { const it = addItem(list, entry); return it; }
   if (placing) cancelPlacing();
   if (mode !== "orbit") setMode("orbit");
@@ -1041,6 +1072,7 @@ function startPlacing(list, entry) {
 function finishPlacing(again) {
   const it = placing.it;
   placing = null;
+  document.querySelector('#toasts .toast[data-id="placing"]')?.remove();
   orbit.mouseButtons.LEFT = savedLeft;
   $("#placeBanner").hidden = true;
   showTip("");
@@ -1114,6 +1146,7 @@ function dropToFloor(it) {
 let inspTimer = 0;
 const renderInspectorSoon = () => { clearTimeout(inspTimer); inspTimer = setTimeout(renderInspector, 120); };
 function cameraFromView(it) {
+  if (it?.list === "cameras" && isLocked(it)) return lockedNote(it);
   const T = orbit.target;
   const vals = { x: round(viewCam.position.x), z: round(viewCam.position.z), y: round(viewCam.position.y - heightAt(viewCam.position.x, viewCam.position.z)), look_at: null, tx: round(T.x), tz: round(T.z), ty: round(T.y - heightAt(T.x, T.z)) };
   if (it?.list === "cameras") { Object.assign(it.entry, vals); refreshRigs(); commit(); say("agent", `${it.entry.name} now matches your view.`); }
@@ -1123,6 +1156,7 @@ function copyItem(it) { if (it) { clipboard = { list: it.list, entry: structured
 function pasteItem() {
   if (!clipboard) return;
   const e = structuredClone(clipboard.entry);
+  delete e.locked; // a pasted copy is a new, free item
   if (e.name) e.name = uniqueName(e.name.replace(/_\d+$/, ""), clipboard.list);
   if (!RIG_LISTS.includes(clipboard.list) && canHover) { startPlacing(clipboard.list, e); return; }
   e.x += 1;
@@ -1380,8 +1414,11 @@ const ACTIONS = [
   { id: "toStart", label: "Go to start", group: "Video", key: "Home", when: (c) => c.video, run: () => video.seek(0) },
 ];
 let rebinding = false;
+const onControl = (el) => Boolean(el?.closest?.('button, a[href], [role="button"], summary, [tabindex]:not([tabindex="-1"])'));
 addEventListener("keydown", (e) => {
   if (rebinding || typing() || document.getElementById("palette")) return;
+  // on a focused button, Tab moves focus and Space / Enter press it (keyboard and screen-reader users)
+  if (["Tab", "Space", "Enter"].includes(e.code) && onControl(document.activeElement) && document.activeElement.matches(":focus-visible") && !e.ctrlKey && !e.metaKey && !e.altKey) return;
   const modalOpen = $("#modal").classList.contains("show");
   if (modalOpen && e.code !== "Escape") return;
   // hold Space = pan tool; a quick tap still runs whatever Space does (play in Video) on release
@@ -1527,6 +1564,12 @@ function exitShotView() {
 }
 function writeShotBack(commitNow) {
   if (!shotView) return;
+  if (isLocked(shotView)) { // a locked camera keeps its framing: snap the view back
+    poseCamera(shotCam, shotView.entry, camCtx());
+    orbit.target.copy(lookTarget(shotView.entry, camCtx()));
+    if (commitNow && !lockedDragTold) { lockedDragTold = true; lockedNote(shotView); }
+    return;
+  }
   const e = shotView.entry, p = shotCam.position;
   e.x = round(p.x); e.z = round(p.z); e.y = round(p.y - heightAt(p.x, p.z));
   if (!e.look_at) { const t = orbit.target; e.tx = round(t.x); e.tz = round(t.z); e.ty = round(t.y - heightAt(t.x, t.z)); }
@@ -1565,8 +1608,13 @@ previewRenderer.shadowMap.enabled = true;
 previewRenderer.toneMapping = THREE.ACESFilmicToneMapping;
 const previewCam = new THREE.PerspectiveCamera();
 const playT = () => (playing ? Math.min(1, (performance.now() - playing.t0) / (Math.max(1, playing.item.entry.move_seconds || 4) * 1000)) : 0);
+function previewVisible() {
+  if (ui.mode === "board" || previewCanvas.style.display === "none") return false;
+  const r = previewCanvas.getBoundingClientRect();
+  return r.width > 0 && r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight;
+}
 function renderPreview() {
-  if (!previewItem || !world) return;
+  if (!previewItem || !world || shotView === previewItem || !previewVisible()) return;
   const aspect = ASPECTS[previewItem.entry.aspect] || 16 / 9;
   const w = 532, hh = Math.round(Math.min(420, w / aspect));
   if (previewCanvas.height !== hh || previewCanvas.width !== w) previewRenderer.setSize(w, hh, false);
@@ -1832,12 +1880,20 @@ function addCoverageCameras(id, subject) {
 function applyLightSetup(id) {
   const L = libEntry("light", id);
   if (!L) return;
+  if (world.locks.lights) { notify({ title: "🔒 Lights are locked", body: "Unlock Lights in the 🔒 menu to apply a lighting setup.", ms: 3500 }); return; }
+  const keepLocked = world.lights.filter((l) => l.locked).map((l) => structuredClone(l));
+  const envBefore = structuredClone(world.environment);
   const fc = frameContext(app);
   const subj = selected?.list === "characters" ? fc.chars.find((c) => c.name === selected.entry.name) : fc.chars[0] || null;
   const ctx = camCtx();
   const camP = shotView ? camPosition(shotView.entry, ctx) : viewCam.position.clone();
   const camT = shotView ? lookTarget(shotView.entry, ctx) : orbit.target.clone();
-  const notes = applyLighting(world, id, { subject: subj, camP, camT, fc }, { env: true });
+  const notes = applyLighting(world, id, { subject: subj, camP, camT, fc }, { env: !world.locks.env });
+  if (world.locks.env) world.environment = envBefore;
+  for (const l of keepLocked) { // locked lights stay exactly as they were
+    const i = world.lights.findIndex((x) => x.name === l.name);
+    if (i >= 0) world.lights[i] = l; else world.lights.push(l);
+  }
   setWorld(world, { keepCamera: true, resetHistory: false });
   commit();
   notify({ title: `💡 ${L.name}`, body: L.desc + (notes[0] ? " " + notes[0] : ""), ms: 3500 });
@@ -2192,6 +2248,7 @@ function renderCrowdInspector(body, it) {
   body.append(h("section", {}, h("div", { className: "btns" },
     h("button", { onclick: () => crowdEdit(() => (e.seed = Math.floor(Math.random() * 1e6)))() }, "🎲 Shuffle"),
     h("button", { title: "Turn every person into a separate character you can pose", onclick: () => {
+      if (isLocked(it)) return lockedNote(it, "split up");
       const people = planCrowd(e);
       const base = e.name.replace(/\s+/g, "_");
       for (const [i, p] of people.entries()) {
@@ -2272,6 +2329,10 @@ function refreshChrome() {
   $("#enterCam").disabled = $("#playMove").disabled = !previewItem;
   $("#enterCam").textContent = shotView ? "⤫ Exit camera view" : "⛶ Enter camera view";
   previewCanvas.style.display = previewItem ? "block" : "none";
+  // a chair's properties shouldn't open with "No cameras": the preview shows for cameras and the scene overview
+  const noPreview = !cams.length || Boolean(selected && selected.list !== "cameras");
+  $("#previewWrap").classList.toggle("collapsed", noPreview);
+  $("#previewTitle").textContent = noPreview ? "⚙ Properties" : "📷 Camera preview";
   renderLib();
   renderInspector();
   if (ui.mode === "video") video?.refresh();
@@ -2307,7 +2368,11 @@ function renderSelBar() {
 }
 
 // ---------- lock menu ----------
-function closeLockMenu() { document.getElementById("lockMenu")?.remove(); }
+let lockMenuOff = null;
+function closeLockMenu() {
+  document.getElementById("lockMenu")?.remove();
+  if (lockMenuOff) { removeEventListener("pointerdown", lockMenuOff); lockMenuOff = null; }
+}
 function openLockMenu() {
   if (document.getElementById("lockMenu")) return closeLockMenu();
   const b = $("#lockBtn").getBoundingClientRect();
@@ -2319,7 +2384,11 @@ function openLockMenu() {
       items.some((i) => i.entry.locked) ? h("button", { onclick: () => { for (const i of items) delete i.entry.locked; commit(); closeLockMenu(); } }, "Clear item locks") : null),
     h("div", { className: "note", style: "margin-top:8px" }, "The location starts locked so dragging inside a set never shoves it around. Locked things can still be turned, resized and recolored. Single items: select one and press Ctrl+L."));
   document.body.append(menu);
-  setTimeout(() => addEventListener("pointerdown", function off(e) { if (!menu.contains(e.target) && e.target !== $("#lockBtn")) { closeLockMenu(); removeEventListener("pointerdown", off); } }), 0);
+  setTimeout(() => {
+    if (!menu.isConnected) return;
+    lockMenuOff = (e) => { if (!menu.contains(e.target) && e.target !== $("#lockBtn")) closeLockMenu(); };
+    addEventListener("pointerdown", lockMenuOff);
+  }, 0);
 }
 $("#lockBtn").onclick = openLockMenu;
 
@@ -2376,7 +2445,7 @@ function setAppMode(m) {
   exitPartMode(false);
   if (prev === "video" && m !== "video") video.leave();
   if (m === "board") { ui.tab = "board"; board.enter(); } else { if (ui.tab === "board") ui.tab = null; board.leave(); }
-  if (m === "video") video.enter();
+  if (m === "video") { video.enter(); if (!ui.pins.chat) $("#chat").classList.add("mini"); } // the timeline owns the bottom; the chat waits as a pill
   home.hide();
   renderLib(); refreshChrome(); onStageResize();
   notify({ ...MODE_TIPS[m], tip: "mode-" + m, ms: 9000 });
@@ -2394,6 +2463,29 @@ $("#homeBtn").onclick = () => home.show();
 const modal = $("#modal"), box = $("#modalBox");
 const modalCleanup = []; // run when the dialog closes (e.g. stop listening for a new shortcut)
 function closeModal() { modal.classList.remove("show"); modalCleanup.splice(0).forEach((f) => { try { f(); } catch {} }); }
+// Dialog focus: move focus into an opened dialog, keep Tab inside it, give focus back when it closes.
+{
+  let returnTo = null;
+  const focusables = () => [...$("#modalBox").querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter((el) => !el.disabled && el.offsetParent);
+  new MutationObserver(() => {
+    const open = modal.classList.contains("show");
+    if (open && !returnTo) {
+      returnTo = document.activeElement;
+      $("#modalBox").setAttribute("aria-label", $("#modalBox h3")?.textContent.replace("✕", "").trim() || "Dialog");
+      // focus the dialog itself (screen readers announce it; Tab goes to its first control; Esc still closes it)
+      $("#modalBox").tabIndex = -1;
+      setTimeout(() => $("#modalBox").focus({ preventScroll: true }), 0);
+    } else if (!open && returnTo) { const r = returnTo; returnTo = null; if (r?.isConnected) r.focus?.({ preventScroll: true }); }
+  }).observe(modal, { attributes: true, attributeFilter: ["class"] });
+  modal.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab") return;
+    const f = focusables();
+    if (!f.length) return;
+    const i = f.indexOf(document.activeElement);
+    if (e.shiftKey && i <= 0) { e.preventDefault(); f.at(-1).focus(); }
+    else if (!e.shiftKey && i === f.length - 1) { e.preventDefault(); f[0].focus(); }
+  });
+}
 modal.addEventListener("click", (e) => { if (e.target === modal) closeModal(); });
 let downloadsApi; // claude.ai artifact: files go through the viewer's save prompt
 async function getDownloads() {
@@ -2584,6 +2676,7 @@ async function restoreVersion(vid) {
   setWorld(v.world, { keepCamera: true, resetHistory: false });
   board.restore(v.board);
   if (before) undoStack.push(before);
+  redoStack = [];
   lastSnap = JSON.stringify(world);
   persist(); refreshChrome(); closeModal();
   notify({ title: "↺ Version restored", body: `“${v.label}” from ${ago(v.t)}. Ctrl+Z (or History) brings back what you had.`, ms: 5000 });
@@ -2593,7 +2686,8 @@ async function copyVersion(vid) {
   if (!v) return;
   const id = newId();
   const w = { ...v.world, title: (v.world.title || "Untitled") + " (" + dayLabel(v.t).toLowerCase() + ")" };
-  saveProject(id, w, { thumb: v.thumb, mode: ui.mode === "home" ? "previs" : ui.mode });
+  try { saveProject(id, w, { thumb: v.thumb, mode: ui.mode === "home" ? "previs" : ui.mode }); }
+  catch { notify({ title: "Couldn't make the copy", body: "Browser storage is full. Move old projects to the Trash, or download a backup first.", kind: "err" }); return; }
   if (v.board) try { localStorage.setItem(board.keyOf(id), JSON.stringify(v.board)); } catch {}
   closeModal();
   tabs.open(id); // the copy opens in its own tab
@@ -2610,6 +2704,7 @@ async function trashProjectById(id) {
   removeProject(id); board.remove(id);
   clearTimeout(saveTimer); savePending = false; // don't write the trashed project back
   if (ui.project === id) tabs.close(id); else { tabs.drop(id); tabs.render(); }
+  board.remove(id); // closing the tab flushed the board once more
   notify({ title: "🗑 Moved to the Trash", body: `Kept for ${hist.KEEP_TRASH_DAYS} days. Restore it from 🗑 Trash on the main menu.`, ms: 4000 });
   return true;
 }
@@ -2626,9 +2721,11 @@ async function openTrash() {
     h("div", { className: "verMeta" }, h("b", {}, t.title), h("span", { className: "note" }, `deleted ${ago(t.deletedAt)} · ${Math.max(0, Math.ceil((t.expires - Date.now()) / 86400000))} days left`)),
     h("div", { className: "verBtns" },
       h("button", { onclick: async () => {
-        const rec = await hist.takeFromTrash(t.id);
+        const rec = await hist.peekTrash(t.id); // keep it in the Trash until it's safely back
         if (!rec) return;
-        saveProject(t.id, rec.world, { ...rec.meta });
+        try { saveProject(t.id, rec.world, { ...rec.meta }); }
+        catch { notify({ title: "Couldn't restore", body: "Browser storage is full. Move another project to the Trash or download a backup, then try again. It's still in the Trash.", kind: "err", ms: 7000 }); return; }
+        await hist.takeFromTrash(t.id);
         if (rec.board) try { localStorage.setItem(board.keyOf(t.id), JSON.stringify(rec.board)); } catch {}
         notify({ title: "Restored", body: `“${t.title}” is back in your projects.`, ms: 3000 });
         openTrash(); if (home.open) home.show();
@@ -2800,6 +2897,8 @@ function applyAgent() {
   agent = createAgent(hostEnv, ui.engine);
   $("#model").replaceChildren(...agent.models.map((m) => h("option", { value: m.value, selected: m.value === agent.defaultModel }, m.label)));
   $("#status").textContent = agent.note;
+  // offline: say how to get the real AI, one click away (settings used to be reachable only from the main menu)
+  if (agent.mode === "offline" && hostEnv?.host === "server") $("#status").replaceChildren("Offline demo engine · ", h("button", { className: "link", onclick: () => home.settings() }, "⚙ Set up AI (Claude key or a local model)"));
   return agent;
 }
 let agentReady = detectHost().then((env) => { hostEnv = env; bridge = initBridge(app, env); return applyAgent(); });
@@ -2850,17 +2949,19 @@ async function runAgent({ prompt, image = null, editing = false, detail = ui.det
   $("#go").disabled = true;
   sendCtl = new AbortController();
   const t0 = performance.now();
+  const pid = ui.project, base = world; // the project this build belongs to
   try {
     const data = await a.build({
       prompt, current: editing ? world : null, image, model: $("#model").value, signal: sendCtl.signal, detail,
       onProgress: (n) => ($("#busyText").textContent = `Writing the world… ${(n / 1000).toFixed(1)}k characters`),
     });
+    if (ui.project !== pid || world !== base) throw new Error("You switched projects while it was building, so the result wasn't applied. Send it again.");
     data.environment.detail = detail === "detailed" ? "detailed" : editing ? world.environment.detail || "quick" : "quick";
     const before = editing ? lastSnap : null;
     if (editing && ui.project) hist.recordVersion(ui.project, { world, board: board?.snapshot(), label: "Before AI edit: " + prompt.slice(0, 50), kind: "restore" }).catch(() => {});
     queueVersion("ai", (editing ? "AI edit: " : "AI build: ") + prompt.replace(/\s+/g, " ").slice(0, 60));
     if (editing) { carryHandEdits(world, data); const kept = enforceLocks(world, data); if (kept) notify({ title: "🔒 Kept locked things in place", body: `${kept} locked item${kept === 1 ? "" : "s"} stayed where ${kept === 1 ? "it was" : "they were"}. Unlock them in 🔒 (top bar) if you want the AI to move or remove them.`, ms: 6000 }); }
-    else if (!quiet && !pristine) startNewProjectTab(); // a new world becomes a new project in a new tab (unless the current one is an untouched template)
+    else if (!quiet && !pristine) { startNewProjectTab(); board.reset(); } // a new world becomes a new project in a new tab (unless the current one is an untouched template), with an empty board
     lastThumb = 0; // an AI build changes the scene a lot: refresh the project thumbnail
     pristine = false;
     setWorld(data, { keepCamera: Boolean(editing) });
@@ -2983,7 +3084,9 @@ function fixAll() {
     let did = 0;
     for (const f of runChecks(qcApi())) {
       if (!f.fix || f.items.some((i) => touched.has(i))) continue;
+      const w0 = world;
       try { f.fix.run(); did++; f.items.forEach((i) => touched.add(i)); } catch {}
+      if (world !== w0) break; // that fix rebuilt the whole world: re-check before touching old items
     }
     n += did;
     if (!did) break;
@@ -3055,14 +3158,19 @@ const infoRoot = new THREE.Group();
 infoRoot.name = "infoLabels";
 scene.add(infoRoot);
 const INFO_SKIP = new Set(["cloud", "candle", "plate", "bottle"]);
-let infoQueued = false;
+let infoQueued = false, infoLastSnap = null;
 function setInfo(on) {
   ui.info = Boolean(on);
+  infoSig = "";
   saveUI();
   refreshInfo();
   notify({ title: ui.info ? "ⓘ Info on" : "ⓘ Info off", body: ui.info ? "Names of people, props and the location are shown in the view (and burnt into renders with labels on)." : "", ms: 1800, tip: null });
 }
+let infoSig = "";
 function refreshInfoSoon() {
+  const sig = `${ui.info}|${items.length}|${ui.mode}`;
+  if (sig === infoSig && lastSnap === infoLastSnap) return; // nothing changed but the selection
+  infoSig = sig; infoLastSnap = lastSnap;
   if (infoQueued) return;
   infoQueued = true;
   requestAnimationFrame(() => { infoQueued = false; refreshInfo(); });
@@ -3263,7 +3371,7 @@ renderer.setAnimationLoop(() => {
 const app = {
   get world() { return world; }, get items() { return items; }, get selected() { return selected; }, get envRoot() { return envRoot; },
   get previewItem() { return previewItem; }, set previewItem(v) { previewItem = v; }, get shotView() { return shotView; }, get agent() { return agent; },
-  get hostEnv() { return hostEnv; }, get placing() { return placing; }, get busy() { return Boolean(sendCtl); },
+  get hostEnv() { return hostEnv; }, get placing() { return placing; }, get busy() { return Boolean(sendCtl) || Boolean(board?.busy); },
   ui, saveUI, scene, renderer, shotCam, orbit, stageEl, tc, THREE, h, $, round, heightAt, camCtx, ACTIONS,
   select, commit, refreshChrome, renderInspector, renderLib, rebuildItems, rebuildItem, refreshRigs, setWorld, say, notify,
   modal, box, closeModal, download, slug, labelsForRender, addItem, removeItem, startPlacing, addCameraPreset, uniqueName,

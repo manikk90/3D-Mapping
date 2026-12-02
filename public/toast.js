@@ -42,7 +42,7 @@ export function notify({ title, body = "", keys = [], tip = null, ms = 6000, kin
   bar.append(close);
   t.append(bar);
   host.append(t);
-  while (host.children.length > 3) host.firstChild.remove();
+  while (host.children.length > 2) host.firstChild.remove(); // at most two cards at once: they cover the inspector
   let timer = setTimeout(() => t.remove(), ms);
   t.onmouseenter = () => clearTimeout(timer);
   t.onmouseleave = () => { timer = setTimeout(() => t.remove(), 2500); };

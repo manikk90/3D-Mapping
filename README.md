@@ -16,7 +16,19 @@ Open http://localhost:5173
 
 No Claude key? Open **⚙ AI & MCP** on the main menu and point it at a local model (Ollama, LM Studio…), or use the **offline demo**, a keyword generator that still runs the whole workflow (dining room, street, forest, island, castle, studio; "two people talking at a table" seats two characters).
 
-Optional env: `MODEL` (default `claude-opus-5-5`; Sonnet 5.5 and Haiku 5.5 can also be picked in the UI), `EFFORT` (`low|medium|high`, default `medium`; Detailed builds always use `high`), `PORT`.
+Optional env: `MODEL` (default `claude-opus-5-5`; Sonnet 5.5 and Haiku 5.5 can also be picked in the UI), `EFFORT` (`low|medium|high`, default `medium`; Detailed builds always use `high`), `PORT` (default 5173), `HOST` (default `127.0.0.1`: the server only listens on this computer; set `HOST=0.0.0.0` only if you really want other devices on your network to reach it).
+
+### Tests
+
+```bash
+npx playwright install chromium
+```
+
+```bash
+npm test
+```
+
+`tests/e2e.cjs` starts the server on port 5299 and drives the editor in headless Chromium: templates load and pass the scene check, precise dragging, the locked set, Option/Cmd/Space navigation, magnetic snap, scene-check fixes, undo, project switching during a build, info labels and panels, and the server's guards against other websites. `npm test -- magnet` runs only the tests whose name contains "magnet".
 
 ## Main menu: three modes
 
@@ -128,7 +140,7 @@ ChatGPT runs in the cloud, so it can't reach `localhost`. World Builder therefor
    npm run tunnel
    ```
 
-   This is a Cloudflare quick tunnel and needs no account; `ngrok http 5173` also works. It prints an `https://…` address.
+   This is a Cloudflare quick tunnel and needs no account; `ngrok http 5173` also works. It prints an `https://…` address. Use an HTTP tunnel like these, not a raw TCP forward (`ssh -R`, `ngrok tcp`): those make outside requests look like they come from this computer.
 3. In ChatGPT: Settings → Apps & Connectors → Advanced → turn on **Developer mode** → **Create**. Use the URL `https://<your-tunnel>/mcp` and Authentication **OAuth**. ⚙ AI & MCP shows the exact URL with a Copy button once the tunnel has been used.
 4. A login page opens. Click **Allow** in World Builder, or type the 6-digit login code shown in ⚙ AI & MCP. That's it.
 
@@ -140,9 +152,10 @@ ChatGPT can then:
 No Claude key is needed for this.
 
 Safety:
-- Through the tunnel only `/mcp`, the OAuth endpoints and a landing page answer. The editor, its APIs (including any Claude key on the server) and the bridge only answer requests from this computer.
-- Logins need your Allow or the code, and use PKCE.
-- Tokens are stored in `.world-builder/` (git-ignored). **Disconnect all AI apps** in ⚙ revokes them.
+- The server listens on `127.0.0.1` only. Through the tunnel only `/mcp`, the OAuth endpoints and a landing page answer. The editor, its APIs (including any Claude key on the server) and the bridge only answer requests from this computer.
+- Other websites open in your browser can't drive World Builder: `/api/*` and the local `/mcp` refuse requests from other origins and accept JSON only, and bridge replies must carry the open tab's secret.
+- Logins need your Allow or the code, and use PKCE. The 6-digit code works once; after 10 wrong codes in total it is replaced and code entry pauses for a minute (World Builder tells you). Registrations and login starts are rate-limited.
+- Access tokens last 24 hours and are refreshed silently (the old one stops working); refresh tokens expire after 60 days. Hashes only are stored in `.world-builder/` (git-ignored). **Disconnect all AI apps** in ⚙ revokes them.
 - Stop the tunnel when you're done.
 
 Developer mode, plan availability and menu names are ChatGPT's and can change; check OpenAI's current docs if a step looks different.

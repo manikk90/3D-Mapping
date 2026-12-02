@@ -8,7 +8,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { registerTools, SERVER_INFO, INSTRUCTIONS } from "./mcp-tools.mjs";
 
-const APP = (process.env.WB_URL || "http://localhost:5173").replace(/\/$/, "");
+const APP = (process.env.WB_URL || "http://127.0.0.1:5173").replace(/\/$/, ""); // the server listens on loopback (IPv4)
 
 async function call(cmd, args = {}) {
   let res;

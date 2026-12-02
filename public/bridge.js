@@ -5,9 +5,9 @@ import { renderShot, shotSheet } from "./render.js";
 
 export function initBridge(app, env) {
   if (env.host !== "server" || typeof EventSource === "undefined") return null;
-  let announced = false;
+  let announced = false, token = null; // the server gives this tab a secret; results carry it back
   const es = new EventSource("/api/bridge/events");
-  const reply = (body) => fetch("/api/bridge/result", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
+  const reply = (body) => fetch("/api/bridge/result", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, token }) }).catch(() => {});
 
   const find = ({ list, name, index }) => {
     const its = app.items.filter((i) => i.list === list);
@@ -113,6 +113,7 @@ export function initBridge(app, env) {
   es.onmessage = async (msg) => {
     let data;
     try { data = JSON.parse(msg.data); } catch { return; }
+    if (data.hello) { token = data.hello; return; }
     if (data.notify) return onNotify(data);
     const { id, cmd, args } = data;
     if (!announced) { announced = true; app.notify({ title: "🤖 An AI app is connected", body: "An MCP client is driving World Builder. You'll see its changes live; Ctrl+Z undoes them.", ms: 6000 }); }
@@ -132,6 +133,8 @@ export function initBridge(app, env) {
         h("p", { className: "full" }, `${n.client} is asking to control World Builder through MCP: read and edit your scenes, build boards and render shots. Allow it only if you started this from your own ${n.client} account.`),
         h("div", { className: "btns full", style: "justify-content:flex-end" }, h("button", { onclick: () => decide(false) }, "Deny"), h("button", { className: "primary", onclick: () => decide(true) }, "Allow")));
       app.modal.classList.add("show");
+    } else if (n.notify === "remote_code_rotated") {
+      app.notify({ title: "🔐 Login code changed", body: "Someone typed a wrong World Builder login code 10 times, so the code was replaced. If that was you, use the new code in ⚙ AI & MCP.", kind: "err", ms: 9000 });
     } else if (n.notify === "remote_login_done" && app.modal.classList.contains("show") && app.box.textContent.includes("wants to connect")) {
       app.closeModal();
       if (n.allow) app.notify({ title: `✅ ${n.client} connected`, body: "Logged in with the code.", ms: 4000 });

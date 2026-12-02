@@ -44,6 +44,7 @@ export function createNavGizmo({ host, camera, controls, enabled = () => true, o
 
   const inv = new THREE.Quaternion(), lastQ = new THREE.Quaternion(1, 1, 1, 1);
   let anim = null, drag = null;
+  const damping = controls.enableDamping; // the user's setting, restored whenever an animation ends or is cancelled
 
   // ---------- drawing ----------
   function draw(force = false) {
@@ -68,7 +69,7 @@ export function createNavGizmo({ host, camera, controls, enabled = () => true, o
     phi = THREE.MathUtils.clamp(phi, Math.max(0.0005, controls.minPolarAngle), Math.min(Math.PI - 0.0005, controls.maxPolarAngle));
     let dTheta = theta - s.theta;
     dTheta = Math.atan2(Math.sin(dTheta), Math.cos(dTheta)); // shortest way round
-    anim = { t: 0, dur: seconds, r: s.radius, phi0: s.phi, theta0: s.theta, phi1: phi, theta1: s.theta + dTheta, damping: controls.enableDamping };
+    anim = { t: 0, dur: seconds, r: s.radius, phi0: s.phi, theta0: s.theta, phi1: phi, theta1: s.theta + dTheta };
     controls.enableDamping = false;
   }
   function lookAlong(key) {
@@ -86,7 +87,7 @@ export function createNavGizmo({ host, camera, controls, enabled = () => true, o
     const s = new THREE.Spherical(anim.r, anim.phi0 + (anim.phi1 - anim.phi0) * k, anim.theta0 + (anim.theta1 - anim.theta0) * k);
     camera.position.copy(controls.target).add(new THREE.Vector3().setFromSpherical(s));
     camera.lookAt(controls.target);
-    if (anim.t >= 1) { controls.enableDamping = anim.damping; anim = null; }
+    if (anim.t >= 1) { controls.enableDamping = damping; anim = null; }
     controls.update();
   }
 
@@ -101,7 +102,8 @@ export function createNavGizmo({ host, camera, controls, enabled = () => true, o
     if (!drag) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (!drag.moved && Math.hypot(dx, dy) < 3) return;
-    drag.moved = true; anim = null;
+    drag.moved = true;
+    if (anim) { anim = null; controls.enableDamping = damping; }
     drag.x = e.clientX; drag.y = e.clientY;
     const s = sph();
     s.theta -= dx * 0.012;

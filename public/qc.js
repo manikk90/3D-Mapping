@@ -1,7 +1,7 @@
 // 🩺 Scene check: a QC agent that looks at the 3D model and points out what looks wrong,
 // each with a one-click fix. Pure geometry (fast, offline); an optional AI review adds a second opinion.
 import * as THREE from "three";
-import { footprint, overlapDepth, contains, squareGap, alongAxis, roomOverflow } from "./snap.js";
+import { footprint, overlapDepth, overlapInfo, contains, squareGap, alongAxis, roomOverflow } from "./snap.js";
 
 const STRUCT = new Set(["room", "wall", "road", "bridge", "fence", "mountain", "house", "hut", "tower", "skyscraper", "water", "door", "window"]);
 const FLAT = new Set(["rug", "road", "water"]);
@@ -85,7 +85,7 @@ export function runChecks(api) {
     if (f.minY < gLow - 0.08 && !["water", "road", "bridge"].includes(e.kind)) {
       const by = gLow - f.minY;
       add({ id: `sunk:${L(it)}:${e.x}:${e.z}`, sev: by > 0.4 ? "high" : "med", title: `${L(it)} sinks ${cm(by)} into the ground`, detail: "Part of it is under the floor." + lockedNote(it), items: [it],
-        fix: { label: "Lift it", run: () => { e.y = +((e.y || 0) + by).toFixed(3); api.rebuild(it); } } });
+        fix: movable(it) ? { label: "Lift it", run: () => { e.y = +((e.y || 0) + by).toFixed(3); api.rebuild(it); } } : null });
       continue;
     }
     if (f.minY <= g + 0.04 || HANGING.has(e.kind)) continue;
@@ -134,11 +134,10 @@ export function runChecks(api) {
     // move the smaller, unlocked one out along the line between their centers
     let [m, o] = A.hx * A.hz <= B.hx * B.hz ? [a, b] : [b, a];
     if (!movable(m) && movable(o)) [m, o] = [o, m];
-    const M = fp.get(m), O = fp.get(o);
-    let dx = M.cx - O.cx, dz = M.cz - O.cz;
-    const len = Math.hypot(dx, dz) || 1;
-    if (len < 1e-3) { dx = 1; dz = 0; }
-    const push = depth + 0.03;
+    // push the movable one out along the axis where they overlap least: one move separates them
+    const info = overlapInfo(fp.get(o), fp.get(m));
+    const dx = info.ax, dz = info.az, len = 1;
+    const push = info.depth + 0.03;
     add({ id: `overlap:${L(a)}:${L(b)}`, sev: depth > 0.3 ? "high" : "med", title: `${L(a)} and ${L(b)} overlap by ${cm(depth)}`, detail: "They pass through each other." + (movable(m) ? "" : lockedNote(m)), items: [a, b],
       fix: movable(m) ? { label: `Push ${L(m)} out`, run: moveBy(m, (dx / len) * push, (dz / len) * push) } : null });
   }
@@ -254,7 +253,7 @@ export function runChecks(api) {
 
   // 10 · the whole scene
   const env = world.environment;
-  if (env.sky === "night" && !world.lights.length && (chars.length || world.crowds.length))
+  if (env.sky === "night" && !world.lights.length && !env.sun && !env.ambient && (chars.length || world.crowds.length))
     add({ id: "night-dark", sev: "med", title: "Night scene with no lights", detail: "Faces will be hard to read. Add moonlight or practical lamps.", items: [],
       fix: { label: "Add moonlight", run: () => api.applyLightSetup("moonlight") } });
   if (api.mode !== "board" && chars.length && !world.cameras.length)

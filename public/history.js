@@ -83,6 +83,7 @@ export async function listTrash() {
   const all = await done((await store("trash")).getAll());
   return all.map(({ id, meta, world, deletedAt }) => ({ id, title: world?.title || meta.title || "Untitled", thumb: meta.thumb || null, mode: meta.mode, deletedAt, expires: deletedAt + KEEP_TRASH_DAYS * DAY })).sort((a, b) => b.deletedAt - a.deletedAt);
 }
+export async function peekTrash(id) { return (await done((await store("trash")).get(id))) || null; }
 export async function takeFromTrash(id) {
   const rec = await done((await store("trash")).get(id));
   if (rec) await done((await store("trash", "readwrite")).delete(id));

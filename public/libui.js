@@ -55,9 +55,10 @@ export function makeSearch(h, opts) {
   input.addEventListener("input", () => { idx = 0; open(); });
   input.addEventListener("blur", () => setTimeout(close, 120));
   input.addEventListener("keydown", (e) => {
+    if (e.key.startsWith("Arrow")) e.stopPropagation(); // arrows here pick results, they don't nudge the selection
     if (e.key === "ArrowDown") { idx = Math.min(results.length - 1, idx + 1); mark(); drop.querySelector(".libItem.on")?.scrollIntoView({ block: "nearest" }); e.preventDefault(); }
     else if (e.key === "ArrowUp") { idx = Math.max(0, idx - 1); mark(); drop.querySelector(".libItem.on")?.scrollIntoView({ block: "nearest" }); e.preventDefault(); }
-    else if (e.key === "Enter") { pick(idx); e.preventDefault(); }
+    else if (e.key === "Enter") { pick(idx); e.preventDefault(); e.stopPropagation(); } // or the editor would also run its Enter shortcut
     else if (e.key === "Escape") { close(); input.blur(); e.stopPropagation(); }
   });
   refreshHint();
@@ -80,7 +81,7 @@ export function openPicker(h, anchor, { cat, current, options = null, onPick, al
       .map(([v, l, d]) => h("div", { className: "popItem" + (v === current ? " on" : ""), onmousedown: (e) => { e.preventDefault(); closePicker(); onPick(v); } }, h("b", {}, l), d ? h("span", { className: "note" }, d) : null)));
   };
   q.addEventListener("input", draw);
-  q.addEventListener("keydown", (e) => { if (e.key === "Escape") { closePicker(); e.stopPropagation(); } if (e.key === "Enter") { const first = listEl.querySelector(".popItem"); first?.dispatchEvent(new MouseEvent("mousedown")); } });
+  q.addEventListener("keydown", (e) => { if (e.key === "Escape") { closePicker(); e.stopPropagation(); } if (e.key === "Enter") { e.stopPropagation(); e.preventDefault(); const first = listEl.querySelector(".popItem"); first?.dispatchEvent(new MouseEvent("mousedown")); } });
   draw();
   document.body.append(pop);
   const r = anchor.getBoundingClientRect();

@@ -158,22 +158,29 @@ export function createMagnet({ scene, layer }) {
 // ---------- shared geometry for the scene check ----------
 // Overlap depth of two footprints on the floor plan (separating-axis test on oriented rectangles).
 // Returns the smallest overlap along any axis (> 0 means they intersect by that much), or a negative gap.
-export function overlapDepth(a, b) {
+export function overlapDepth(a, b) { return overlapInfo(a, b).depth; }
+// The same test, plus the axis of least overlap: moving b by depth along [ax, az] separates them.
+export function overlapInfo(a, b) {
   const corners = (f) => {
     const c = Math.cos(f.rot), s = Math.sin(f.rot);
     return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => { const lx = i * f.hx, lz = j * f.hz; return [f.cx + lx * c + lz * s, f.cz - lx * s + lz * c]; });
   };
   const A = corners(a), B = corners(b);
-  let best = Infinity;
+  let best = Infinity, axis = [1, 0];
   for (const f of [a, b]) {
     for (const th of [f.rot, f.rot + HALF_PI]) {
       const ax = [Math.cos(th), -Math.sin(th)];
       const proj = (P) => { let lo = Infinity, hi = -Infinity; for (const [x, z] of P) { const d = x * ax[0] + z * ax[1]; lo = Math.min(lo, d); hi = Math.max(hi, d); } return [lo, hi]; };
       const [a0, a1] = proj(A), [b0, b1] = proj(B);
-      best = Math.min(best, Math.min(a1, b1) - Math.max(a0, b0));
+      const o = Math.min(a1, b1) - Math.max(a0, b0);
+      if (o < best) {
+        best = o;
+        const away = (b0 + b1) / 2 >= (a0 + a1) / 2 ? 1 : -1; // push b away from a's side
+        axis = [ax[0] * away, ax[1] * away];
+      }
     }
   }
-  return best;
+  return { depth: best, ax: axis[0], az: axis[1] };
 }
 // Point inside a footprint (shrunk by pad)?
 export function contains(f, x, z, pad = 0) {
