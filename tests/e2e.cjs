@@ -24,8 +24,11 @@ async function waitForServer() {
   }
   throw new Error("server didn't start");
 }
+const contexts = []; // closed after each test, so finished tests don't keep rendering in the background
 async function openTemplate(browser, name = "Dining room", viewport = { width: 1440, height: 900 }) {
-  const page = await (await browser.newContext({ viewport })).newPage();
+  const ctx = await browser.newContext({ viewport });
+  contexts.push(ctx);
+  const page = await ctx.newPage();
   page.errors = [];
   page.on("pageerror", (e) => page.errors.push(e.message));
   page.on("console", (m) => { if (m.type() === "error") page.errors.push(m.text()); });
@@ -271,6 +274,7 @@ function startMock() {
 
 test("Continue with ChatGPT: sign in, pick a model, build on the ChatGPT plan", async (b) => {
   const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  contexts.push(ctx);
   const page = await ctx.newPage();
   page.errors = [];
   page.on("pageerror", (e) => page.errors.push(e.message));
@@ -293,7 +297,8 @@ test("Continue with ChatGPT: sign in, pick a model, build on the ChatGPT plan", 
   // the world is built by "ChatGPT"
   await page.evaluate(() => WB.home.hide());
   await page.evaluate(() => WB.send("a small kitchen with a table and two chairs"));
-  await page.waitForFunction(() => WB.world.title === "GPT kitchen", null, { timeout: 30000 });
+  await page.waitForFunction(() => WB.world.title === "GPT kitchen", null, { timeout: 90000 })
+    .catch(async () => { throw new Error("the ChatGPT build never landed; chat says: " + (await page.evaluate(() => [...document.querySelectorAll("#history .msg")].slice(-2).map((m) => m.textContent).join(" | ") + " · status: " + document.getElementById("status").textContent))); });
   const r = mock.lastResponse;
   ok(r.stream === true && r.store === false && r.model === "gpt-mock" && typeof r.instructions === "string" && r.instructions.length > 100, "bad Responses request: " + JSON.stringify({ stream: r.stream, store: r.store, model: r.model }));
   for (const k of ["temperature", "max_output_tokens", "top_p", "metadata", "user"]) ok(!(k in r), `sent an unsupported field: ${k}`);
@@ -323,6 +328,7 @@ test("Continue with ChatGPT: sign in, pick a model, build on the ChatGPT plan", 
       const t0 = Date.now();
       try { await t.fn(browser); results.push([true, t.name, Date.now() - t0]); console.log(`✓ ${t.name} (${((Date.now() - t0) / 1000).toFixed(1)}s)`); }
       catch (err) { results.push([false, t.name]); console.log(`✗ ${t.name}\n    ${err.message.split("\n").join("\n    ")}`); }
+      await Promise.all(contexts.splice(0).map((c) => c.close().catch(() => {})));
     }
   } catch (err) {
     console.error("Test run failed:", err.message, serverErr.slice(-500));

@@ -87,6 +87,7 @@ export function initHome(app) {
         radio("offline", "Offline demo", "Keyword templates, no AI."),
       ] : env.host === "server" ? [
         radio("chatgpt", "ChatGPT (your ChatGPT plan)", "Continue with ChatGPT. No API key: World Builder runs on your Go, Plus, Pro or Business plan."),
+        eng.type === "chatgpt" ? gpt.el : null, // the sign-in sits right under its option
         radio("default", "Claude API", env.status?.agent ? "Using the server's ANTHROPIC_API_KEY." : "No ANTHROPIC_API_KEY on the server yet.", !env.status?.agent),
         radio("custom", "Local or other model", "Any OpenAI-compatible endpoint: Ollama, LM Studio, vLLM, a hosted gateway…"),
         radio("offline", "Offline demo", "Keyword templates, no AI."),
@@ -103,7 +104,7 @@ export function initHome(app) {
         h("div", { className: "note" }, "Big structured scenes need a capable model (roughly 14B+ with JSON output). The key is kept in this browser and only sent to your local server.")) : null;
 
       body.replaceChildren(
-        h("section", {}, h("div", { className: "sub", style: "margin-top:0" }, "AI engine"), ...engines, eng.type === "chatgpt" && env.host === "server" ? gpt.el : null, custom),
+        h("section", {}, h("div", { className: "sub", style: "margin-top:0" }, "AI engine"), ...engines, custom),
         h("section", {}, h("div", { className: "sub" }, "Build mode"),
           h("div", { className: "seg" }, ["quick", "detailed"].map((d) => h("button", { className: ui.detail === d ? "on" : "", onclick: () => { app.setDetail(d); draw(); } }, d === "quick" ? "⚡ Quick: fast blockout" : "▦ Detailed: bespoke parts, set dressing")))),
         h("section", {}, h("div", { className: "sub" }, "Preferences"),
@@ -139,10 +140,10 @@ export function initHome(app) {
     function draw() {
       if (!st) return;
       if (!st.connected) {
-        el.replaceChildren(
+        el.replaceChildren(...[
           h("button", { className: "siwcBtn", "data-oai-siwc-button": "", onclick: start }, "Continue with ChatGPT"),
           h("div", { className: "note" }, "Sign in with your ChatGPT account and World Builder's AI requests count toward your ChatGPT plan (Go, Plus, Pro or Business). No API key, nothing to install. World Builder can't see your ChatGPT chats or memories."),
-          st.error ? h("div", { className: "note gptErr" }, st.error) : null);
+          st.error ? h("div", { className: "note gptErr" }, st.error) : null].filter(Boolean));
         return;
       }
       eng.models = st.models || [];
