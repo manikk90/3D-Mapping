@@ -23,6 +23,7 @@ import { applyState, restState } from "./characters.js";
 import { initVideo } from "./video.js";
 import { initBoard } from "./board.js";
 import { initHome } from "./home.js";
+import { initTabs } from "./tabs.js";
 import { initBridge } from "./bridge.js";
 import { sanitizeWorld } from "./catalog.js";
 import { LIB, CATS, COVERAGE, entry as libEntry, label as libLabel } from "./shotlib.js";
@@ -178,12 +179,13 @@ function saveNow() {
     if (pristine) { $("#saved").textContent = ""; return; } // untouched template: saved on the first change
     if (!world.title) { $("#saved").textContent = ""; return; }
     try {
-      if (!ui.project) { ui.project = newId(); saveUI(); }
+      if (!ui.project) { ui.project = newId(); saveUI(); tabs?.add(ui.project); }
       const meta = { mode: ui.mode === "home" ? "previs" : ui.mode };
       if (Date.now() - lastThumb > 15000 || thumbFor !== ui.project) { meta.thumb = makeThumb(); lastThumb = Date.now(); thumbFor = ui.project; }
       saveProject(ui.project, world, meta);
       board?.save(ui.project);
       $("#saved").textContent = "✓ Saved";
+      tabs?.invalidate(); tabs?.render();
       const v = pendingVersion || { kind: "auto" };
       pendingVersion = null;
       hist.recordVersion(ui.project, { world, board: board?.snapshot(), thumb: meta.thumb || listProjects().find((p) => p.id === ui.project)?.thumb || null, ...v }).catch(() => {});
@@ -1053,6 +1055,11 @@ const ACTIONS = [
   { id: "escape", label: "Back out / deselect", group: "General", key: "Escape", run: escapeChain },
   { id: "normal", label: "Normal cursor: drop every tool, back to the 3D view", group: "General", key: "KeyA", when: (c) => !c.flying, run: normalCursor },
   { id: "history", label: "Version history", group: "General", key: "Alt+KeyH", run: () => openHistory() },
+  { id: "newTab", label: "New project in a new tab", group: "Tabs", key: "Alt+KeyT", run: () => tabs.newBlank() },
+  { id: "openTab", label: "Open a project in a tab (＋ menu)", group: "Tabs", key: "Alt+KeyO", run: () => tabs.plusMenu() },
+  { id: "closeTab", label: "Close this tab", group: "Tabs", key: "Alt+KeyW", run: () => { if (ui.project) tabs.close(ui.project); } },
+  { id: "nextTab", label: "Next tab", group: "Tabs", key: "Alt+Period", run: () => tabs.cycle(1) },
+  { id: "prevTab", label: "Previous tab", group: "Tabs", key: "Alt+Comma", run: () => tabs.cycle(-1) },
   { id: "home", label: "Main menu", group: "General", key: "Alt+KeyM", run: () => home.show() },
   { id: "modeBoard", label: "Quick Board mode", group: "General", key: "Alt+Digit1", run: () => setAppMode("board") },
   { id: "modePrevis", label: "Pre-visualizer mode", group: "General", key: "Alt+Digit2", run: () => setAppMode("previs") },
@@ -1113,7 +1120,8 @@ addEventListener("keydown", (e) => {
   const a = matchKey(ACTIONS, e, ctxNow());
   if (home?.open && !modalOpen) { // the main menu covers the editor: only mode keys, palette and Esc work
     if (a && /^mode/.test(a.id)) { e.preventDefault(); home.hide(); a.run(e); }
-    else if (a && ["palette", "shortcuts", "history"].includes(a.id)) { e.preventDefault(); a.run(e); }
+    else if (a && ["palette", "shortcuts", "history", "openTab"].includes(a.id)) { e.preventDefault(); a.run(e); }
+    else if (a && ["newTab", "nextTab", "prevTab"].includes(a.id)) { e.preventDefault(); home.hide(); a.run(e); }
     else if (e.code === "Escape" && world?.title) { e.preventDefault(); home.hide(); }
     return;
   }
@@ -1948,6 +1956,7 @@ function renameCameraRefs(old, name, entry) {
 
 function refreshChrome() {
   if (!world) return;
+  tabs?.render();
   $("#tmodes").hidden = true;
   renderSelBar();
   const anyLock = LOCK_GROUPS.some((g) => world.locks[g]) || items.some((i) => i.entry.locked);
@@ -2032,6 +2041,8 @@ function openCommandPalette() {
     { icon: "⬇", label: "Export GLB / JSON", group: "Export", run: () => $("#exportBtn").click() },
     { icon: "🎬", label: "Three-point lighting", group: "Lights", run: () => addThreePoint() },
     { icon: "🕘", label: "Version history", group: "General", run: () => openHistory() },
+    { icon: "🗂", label: "New project in a new tab", group: "Tabs", run: () => tabs.newBlank() },
+    ...tabs.ids.filter((id) => id !== ui.project).map((id) => ({ icon: "🗂", label: `Switch to tab: ${listProjects().find((p) => p.id === id)?.title || "New project"}`, group: "Tabs", run: () => tabs.open(id) })),
     { icon: "🗑", label: "Trash (deleted projects)", group: "General", run: () => openTrash() },
     { icon: "⬇", label: "Download full backup", group: "General", run: () => downloadBackup() },
     { icon: "▦", label: ui.detail === "detailed" ? "Build mode: switch to Quick" : "Build mode: switch to Detailed", group: "AI", run: () => setDetail(ui.detail === "detailed" ? "quick" : "detailed") },
@@ -2282,7 +2293,7 @@ async function copyVersion(vid) {
   saveProject(id, w, { thumb: v.thumb, mode: ui.mode === "home" ? "previs" : ui.mode });
   if (v.board) try { localStorage.setItem(board.keyOf(id), JSON.stringify(v.board)); } catch {}
   closeModal();
-  app.openWorld(id, w, ui.mode === "home" ? "previs" : ui.mode);
+  tabs.open(id); // the copy opens in its own tab
   notify({ title: "⧉ Opened as a copy", body: "The original project is unchanged.", ms: 3500 });
 }
 // Delete = move to the Trash for 30 days.
@@ -2294,7 +2305,8 @@ async function trashProjectById(id) {
   try { if (w) await hist.trashProject(id, { world: w, meta, board: b }); }
   catch (e) { notify({ title: "Couldn't move it to the Trash", body: e.message + " The project was kept.", kind: "err" }); return false; }
   removeProject(id); board.remove(id);
-  if (ui.project === id) { ui.project = null; board.reset(); setWorld(BLANK); pristine = true; }
+  clearTimeout(saveTimer); savePending = false; // don't write the trashed project back
+  if (ui.project === id) tabs.close(id); else { tabs.drop(id); tabs.render(); }
   notify({ title: "🗑 Moved to the Trash", body: `Kept for ${hist.KEEP_TRASH_DAYS} days. Restore it from 🗑 Trash on the main menu.`, ms: 4000 });
   return true;
 }
@@ -2431,7 +2443,7 @@ $("#jsonFile").onchange = async (e) => {
     if (!looksLikeWorld) throw new Error("This file isn't a World Builder world (no environment, objects or characters).");
     if (!data.title) data.title = f.name.replace(/\.json$/i, "");
     // a loaded file becomes its own project; the open one stays as it was
-    ui.project = null; pristine = false; board.reset();
+    startNewProjectTab(); pristine = false; board.reset();
     setWorld(data);
     say("agent", `Loaded ${f.name} as a new project. The project you had open is unchanged in the main menu.`);
     closeModal();
@@ -2543,7 +2555,7 @@ async function runAgent({ prompt, image = null, editing = false, detail = ui.det
     if (editing && ui.project) hist.recordVersion(ui.project, { world, board: board?.snapshot(), label: "Before AI edit: " + prompt.slice(0, 50), kind: "restore" }).catch(() => {});
     queueVersion("ai", (editing ? "AI edit: " : "AI build: ") + prompt.replace(/\s+/g, " ").slice(0, 60));
     if (editing) { carryHandEdits(world, data); enforceLocks(world, data); }
-    else if (!quiet && !pristine) ui.project = null; // a new world becomes a new project (unless the current one is an untouched template)
+    else if (!quiet && !pristine) startNewProjectTab(); // a new world becomes a new project in a new tab (unless the current one is an untouched template)
     lastThumb = 0; // an AI build changes the scene a lot: refresh the project thumbnail
     pristine = false;
     setWorld(data, { keepCamera: Boolean(editing) });
@@ -2666,17 +2678,35 @@ const app = {
   enterShotView, exitShotView, setAppMode, isLocked, lockedNote, toggleItemLock, setGroupLock, enforceLocks, openPackDialog, runAgent, setAttachment,
   field, sliderField, selectField, toggleField, xyzField, numInput, focusOn, setView, renderFrame, pickAt, surfaceHit, ownerOf, itemLabel,
   applyAgent: () => applyAgent(), presetFor, shotRect, persist, makeThumb, setDetail, openShortcuts, openCommandPalette, onStageResize,
-  newProject(w, m = ui.mode) { ui.project = null; board.reset(); setWorld(w); setHistory(false); persist(); pristine = true; setAppMode(m); },
-  openWorld(id, w, m) { ui.project = id; pristine = false; saveUI(); setWorld(w); board.load(id); setHistory(false); setAppMode(m); },
+  newProject(w, m = ui.mode) { ui.project = newId(); saveUI(); board.reset(); setWorld(w); setHistory(false); pristine = true; setAppMode(m); },
+  openWorld(id, w, m) { ui.project = id; pristine = false; saveUI(); setWorld(w); board.load(id); setHistory(false); setAppMode(m); tabs?.add(id); tabs?.render(); },
+  blankProject() { ui.project = null; saveUI(); board.reset(); setWorld(BLANK); pristine = true; setHistory(true); tabs?.render(); },
+  renameProject(name) { world.title = name.slice(0, 80); $("#worldTitle").textContent = "· " + world.title; pristine = false; commit(); },
+  historyState: () => ({ undo: undoStack.slice(), redo: redoStack.slice() }),
+  restoreHistoryState(st) { if (!st) return; undoStack = st.undo || []; redoStack = st.redo || []; lastSnap = JSON.stringify(world); refreshChrome(); },
+  viewState: () => ({ pos: viewCam.position.toArray(), target: orbit.target.toArray() }),
+  setViewState(v) { if (!v) return; viewCam.position.fromArray(v.pos); orbit.target.fromArray(v.target); orbit.update(); },
+  get pristine() { return pristine; }, set pristine(v) { pristine = v; },
+  get savePending() { return savePending; }, flushSaves,
+  get home() { return home; }, get tabs() { return tabs; },
   getAgent: async () => agent || (await agentReady),
   withBusy, busyText: (t) => ($("#busyText").textContent = t), modelChoice: () => $("#model").value,
-  freshProject() { if (!pristine) ui.project = null; pristine = false; },
+  freshProject() { if (!pristine) startNewProjectTab(); pristine = false; },
   get board() { return board; }, queueVersion, openHistory, openTrash, normalCursor, trashProjectById, downloadBackup, pickBackup, get viewCam() { return viewCam; },
 };
-let video = null, board = null, home = null, bridge = null;
+let video = null, board = null, home = null, bridge = null, tabs = null;
 video = initVideo(app);
 board = initBoard(app);
 home = initHome(app);
+tabs = initTabs(app);
+// The current project is saved as is and a new id (in a new tab, next to it) takes over.
+function startNewProjectTab() {
+  const prev = ui.project;
+  flushSaves();
+  ui.project = newId();
+  saveUI();
+  tabs.adopt(ui.project, prev);
+}
 
 // ---------- boot ----------
 setHistory(ui.history);
@@ -2688,6 +2718,7 @@ const BLANK = { title: "", summary: "", environment: { sky: "day", background: n
   const w = ui.project ? loadProject(ui.project) : null;
   if (w?.environment) setWorld(w); else { ui.project = null; setWorld(BLANK); setHistory(true); }
   board.load(ui.project);
+  tabs.restore();
   hist.prune();
   document.body.dataset.mode = ui.mode;
   if (ui.mode === "board") board.enter();

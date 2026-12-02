@@ -66,7 +66,7 @@
     height: 100%; display: grid; gap: var(--gap); padding: var(--gap);
     padding-left: max(var(--gap), env(safe-area-inset-left, 0px)); padding-right: max(var(--gap), env(safe-area-inset-right, 0px));
     grid-template-columns: 70px minmax(0, 1fr) 330px;
-    grid-template-rows: 50px minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
     grid-template-areas: "top top top" "rail stage insp";
   }
   #app.lib-open { grid-template-columns: 70px 256px minmax(0, 1fr) 330px; grid-template-areas: "top top top top" "rail lib stage insp"; }
@@ -326,7 +326,7 @@
   }
   /* phones: rail at the bottom, library and inspector as sheets */
   @media (max-width: 760px) {
-    #app, #app.lib-open { grid-template-columns: minmax(0, 1fr); grid-template-rows: 48px minmax(0, 1fr) 60px; grid-template-areas: "top" "stage" "rail"; padding-bottom: max(var(--gap), env(safe-area-inset-bottom, 0px)); }
+    #app, #app.lib-open { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) 60px; grid-template-areas: "top" "stage" "rail"; padding-bottom: max(var(--gap), env(safe-area-inset-bottom, 0px)); }
     #top h1, #worldTitle, #saved { display: none; }
     body[data-mode=board] #app, body[data-mode=board] #app.lib-open { grid-template-columns: minmax(0, 1fr); grid-template-areas: "top" "stage" "rail"; }
     .viewGroup, #redoBtn, #keysBtn, #snapBtn, #lockBtn { display: none !important; }
@@ -436,6 +436,33 @@
     .verRow img, .verNoThumb { width: 60px; height: 34px; }
     .verBtns { grid-column: 1 / -1; justify-content: flex-start; }
   }
+
+  /* ---- project tabs under the top bar ---- */
+  #topWrap { grid-area: top; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  #topWrap > #top { height: 50px; flex: none; box-sizing: border-box; }
+  #tabs { display: flex; align-items: center; gap: 6px; min-width: 0; height: 32px; padding: 0 2px; }
+  #tabs:empty { display: none; }
+  .tabList { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; min-width: 0; flex: 0 1 auto; }
+  .tabList::-webkit-scrollbar { display: none; }
+  .ptab { display: flex; align-items: center; gap: 6px; height: 30px; box-sizing: border-box; padding: 0 4px 0 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.04); border: 1px solid var(--stroke); color: var(--dim); cursor: pointer; flex: none; max-width: 230px; user-select: none; }
+  .ptab:hover { background: var(--glass-hi); color: var(--text); }
+  .ptab.on { background: linear-gradient(135deg, rgba(139, 124, 255, 0.3), rgba(79, 209, 197, 0.15)); border-color: rgba(170, 160, 255, 0.55); color: var(--text); }
+  .ptab.fresh .tabName { font-style: italic; }
+  .ptab.dropHere { border-color: var(--accent-2); box-shadow: inset 3px 0 0 var(--accent-2); }
+  .tabIco { font-size: 12px; }
+  .tabName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; max-width: 160px; }
+  .tabDot { color: var(--warm); font-weight: 700; }
+  .tabX { padding: 0 6px; line-height: 20px; border: none; background: transparent; border-radius: 7px; font-size: 11px; color: var(--faint); }
+  .tabX:hover { background: var(--glass-press); color: var(--text); }
+  .tabPlus { height: 30px; min-width: 34px; padding: 0 8px; border-radius: 10px; flex: none; font-size: 16px; line-height: 1; }
+  .tabRename { width: 150px; font-size: 12px; padding: 2px 6px; border-radius: 6px; background: rgba(0, 0, 0, 0.3); border: 1px solid var(--accent); color: var(--text); }
+  @media (max-width: 760px) {
+    #topWrap { gap: 4px; }
+    #topWrap > #top { height: 48px; }
+    #tabs { height: 30px; }
+    .ptab { height: 28px; max-width: 160px; }
+    .tabName { max-width: 96px; }
+  }
 </style>
 <script type="importmap">
 { "imports": {
@@ -447,6 +474,7 @@
 </head>
 <body>
 <div id="app">
+  <div id="topWrap">
   <header id="top" class="panel">
     <button id="homeBtn" class="iconBtn" title="Main menu (Alt+M)">🏠</button>
     <h1>🎬 <b>World Builder</b></h1>
@@ -485,6 +513,8 @@
       <button id="exportBtn" title="Export (shot pack for AI models, GLB, JSON)">⬇ <span class="lbl">Export</span></button>
     </div>
   </header>
+  <nav id="tabs" aria-label="Open projects"></nav>
+  </div>
 
   <nav id="rail" class="panel">
     <button data-tab="board" data-modes="board"><span>⚡</span>Board</button>

@@ -28,6 +28,17 @@ The 🏠 menu (`Alt+M`) shows the three modes, your recent projects (auto-saved 
 | 🎬 **Pre-visualizer** (`Alt+2`) | The full editor: set, characters, crowds, props, lights, cameras, part editing, shot packs. Everything except video rendering. |
 | 🎞 **Video Render** (`Alt+3`) | A timeline: give characters actions (walk to, run to, sit down, stand up, turn, face someone, talk, wave, point…), keyframe cameras (`K`), cut between cameras, play it back (`Space`) and render a WebM. |
 
+## 🗂 Project tabs
+
+Open projects sit as tabs under the top bar, like a browser:
+- **＋** opens a blank project, a new Quick Board, a template, or any saved project (searchable).
+- Click a tab to switch. Each open project keeps its camera view and undo history, and the one you leave is saved first.
+- Double-click the active tab to rename it, drag tabs to reorder, and ✕ or middle-click to close one. Closing a tab only closes it; the project stays in your projects.
+- A new world built from chat, a loaded JSON file and a new story board each open in their own tab.
+- Open tabs come back after a reload.
+
+Shortcuts: `Alt+T` new tab · `Alt+O` open in a tab · `Alt+W` close tab · `Alt+.` / `Alt+,` next / previous tab.
+
 ## ⚡ Quick Board
 
 Two ways in:
@@ -169,6 +180,7 @@ Also: command palette (`Ctrl+K`) for every action, scattered trees/rocks that ca
 | Group | Default keys |
 |---|---|
 | General | `A` normal cursor (drops every tool, back to the 3D view) · `Ctrl+K` palette · `?` shortcuts · `Alt+M` menu · `Alt+1/2/3` modes · `Alt+H` history · `H` hover-select · `Esc` back out one step |
+| Tabs | `Alt+T` new · `Alt+O` open · `Alt+W` close · `Alt+.` / `Alt+,` next / previous |
 | Edit | `Ctrl+Z` / `Ctrl+Shift+Z` · `Ctrl+D` duplicate · `Del` · `Ctrl+C` / `Ctrl+V` · `Ctrl+L` lock · `Ctrl+Shift+L` lock all · `Enter` edit parts |
 | Transform | `G` `Y` `U` gizmo · arrows nudge (`Shift` 1 m, `Alt` 1 cm) · `PgUp`/`PgDn` height · `[` `]` turn · `End` drop · `N` snap |
 | View | `Z` frame · `F` fly/orbit · `1` reset · `2` iso · `3` top · `4` walk |
@@ -187,7 +199,7 @@ Orbit view: left-drag rotate, right-drag pan, scroll zoom, arrow keys move (when
 - `server.mjs`: Claude API and OpenAI-compatible engines, the image-prompt writer, the MCP bridge (SSE to the open tab), and the remote `/mcp` endpoint.
 - `mcp-tools.mjs`: the MCP tools, shared by `mcp-server.mjs` (stdio, for Claude Desktop / Code / Cursor) and `/mcp` (HTTP, for ChatGPT and web AI apps) · `remote.mjs`: OAuth login (dynamic registration, PKCE, Allow-in-app or code) and the network guard.
 - `public/app.js`: editor core (selection, placing, drag & drop, locks, keymap, inspector, chat, undo, projects).
-- `public/home.js` menu and ⚙ settings · `board.js` Quick Board · `video.js` + `anim.js` timeline and actions · `crowd.js` crowds.
+- `public/tabs.js` project tabs · `public/home.js` menu and ⚙ settings · `board.js` Quick Board · `video.js` + `anim.js` timeline and actions · `crowd.js` crowds.
 - `public/shotlib.js` the shot library (sizes, angles, viewpoints, composition, lighting, moves, coverage presets, smart suggestions, search) · `framing.js` auto-framing and lighting setups · `planner.js` story → scenes + shot list (AI prompt, validation, offline planner) · `libui.js` search box and pickers · `history.js` versions, Trash and backups (IndexedDB).
 - `public/world.js` + `props.js` + `parts.js`: environment, assets, part editing · `characters.js` posable mannequins with walk/run gaits.
 - `public/cameras.js` lens math, presets with the 180° rule, moves · `lights.js` · `render.js` stills/WebM/sheets · `export-pack.js` shot packs.

@@ -38,9 +38,9 @@ export function initHome(app) {
           h("div", { className: "projGrid" }, projects.slice(0, 12).map((p) => projectCard(p)))) : null,
         h("div", { className: "sub" }, "New from a template"),
         h("div", { className: "tplGrid" },
-          h("button", { className: "card", onclick: () => { app.newProject(template("studio"), "previs"); } }, h("span", { className: "ico" }, "＋"), "Blank studio"),
-          ...TEMPLATE_LIST.filter((t) => t[0] !== "studio").map(([id, icon, label]) => h("button", { className: "card", onclick: () => app.newProject(template(id), "previs") }, h("span", { className: "ico" }, icon), label)),
-          h("button", { className: "card", onclick: () => { app.newProject(template("studio"), "board"); } }, h("span", { className: "ico" }, "⚡"), "From text / photo")),
+          h("button", { className: "card", onclick: () => { app.tabs.newBlank("previs"); } }, h("span", { className: "ico" }, "＋"), "Blank studio"),
+          ...TEMPLATE_LIST.filter((t) => t[0] !== "studio").map(([id, icon, label]) => h("button", { className: "card", onclick: () => app.tabs.openNew(template(id), "previs") }, h("span", { className: "ico" }, icon), label)),
+          h("button", { className: "card", onclick: () => { app.tabs.openNew(template("studio"), "board"); } }, h("span", { className: "ico" }, "⚡"), "From text / photo")),
       ));
     document.body.append(el);
     document.body.classList.add("homeOpen");
@@ -58,10 +58,9 @@ export function initHome(app) {
         h("button", { className: "link", title: "Duplicate", onclick: (e) => { e.stopPropagation(); duplicateProject(p.id); show(); } }, "⧉"), del));
   }
   function open(p) {
-    const w = loadProject(p.id);
-    if (!w) { app.notify({ title: "Couldn't open that project", body: "Its data is missing from this browser.", kind: "err" }); return; }
+    if (!loadProject(p.id)) { app.notify({ title: "Couldn't open that project", body: "Its data is missing from this browser.", kind: "err" }); return; }
     hide();
-    app.openWorld(p.id, w, p.mode || "previs");
+    app.tabs.open(p.id); // opens in a tab next to the ones already open
   }
   function hide() { el?.remove(); el = null; document.body.classList.remove("homeOpen"); }
 
