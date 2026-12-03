@@ -40,7 +40,7 @@ export function createAgent(env, engine = { type: "default" }) {
   if (engine.type === "offline") return offlineAgent("Offline demo engine (keyword based).");
   if (env.host === "artifact") return env.sample ? sampleAgent(env.sample) : offlineAgent("Offline demo: Claude isn't available in this view.");
   if (env.host === "server") {
-    if (engine.type === "custom") return serverAgent(env.status, engine);
+    if (engine.type === "custom" || engine.type === "chatgpt") return serverAgent(env.status, engine);
     if (env.status.agent) return serverAgent(env.status, null);
     return offlineAgent("Offline demo: set ANTHROPIC_API_KEY on the server, or pick a local model in ⚙ AI & MCP.");
   }
@@ -67,16 +67,20 @@ function offlineAgent(note) {
 
 function serverAgent(status, engine) {
   const custom = Boolean(engine);
+  const gpt = engine?.type === "chatgpt";
+  // the engine sent with each request; for ChatGPT the model picked in the chat bar wins
+  const engineFor = (model) => (!custom ? null : gpt ? { type: "chatgpt", model: model || engine.model || null } : { type: "custom", ...engine });
   return {
-    mode: custom ? "custom" : "server",
-    note: custom ? `Engine: ${engine.model} at ${engine.base_url}` : "",
-    models: custom ? [{ value: engine.model, label: engine.model }] : status.models.map((m) => ({ value: m, label: m.replace("claude-", "").replace(/-(\d+)-(\d+)$/, " $1.$2") })),
-    defaultModel: custom ? engine.model : status.default_model,
+    mode: gpt ? "chatgpt" : custom ? "custom" : "server",
+    note: gpt ? "Using your ChatGPT plan" : custom ? `Engine: ${engine.model} at ${engine.base_url}` : "",
+    models: gpt ? (engine.models?.length ? engine.models : [{ value: engine.model || "", label: engine.model || "ChatGPT (default model)" }])
+      : custom ? [{ value: engine.model, label: engine.model }] : status.models.map((m) => ({ value: m, label: m.replace("claude-", "").replace(/-(\d+)-(\d+)$/, " $1.$2") })),
+    defaultModel: custom ? engine.model || "" : status.default_model,
     async build({ prompt, current, image, model, signal, detail }) {
       const res = await fetch("/api/build", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ prompt, current, image: image?.dataUrl || null, model, detail, engine: custom ? { type: "custom", ...engine } : null }),
+        body: JSON.stringify({ prompt, current, image: image?.dataUrl || null, model, detail, engine: engineFor(model) }),
         signal,
       });
       const data = await res.json();
@@ -86,7 +90,7 @@ function serverAgent(status, engine) {
     async plan({ text, images = [], frames = 0, current = null, model, signal }) {
       const res = await fetch("/api/plan", {
         method: "POST", headers: { "content-type": "application/json" }, signal,
-        body: JSON.stringify({ text, images: images.map((i) => i.dataUrl), frames, current: current ? sceneSummary(current) : null, model, engine: custom ? { type: "custom", ...engine } : null }),
+        body: JSON.stringify({ text, images: images.map((i) => i.dataUrl), frames, current: current ? sceneSummary(current) : null, model, engine: engineFor(model) }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || res.statusText);
@@ -95,14 +99,14 @@ function serverAgent(status, engine) {
     async review({ image, summary, findings, model, signal }) {
       const res = await fetch("/api/review", {
         method: "POST", headers: { "content-type": "application/json" }, signal,
-        body: JSON.stringify({ image: image?.dataUrl || null, summary, findings, model, engine: custom ? { type: "custom", ...engine } : null }),
+        body: JSON.stringify({ image: image?.dataUrl || null, summary, findings, model, engine: engineFor(model) }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || res.statusText);
       return data;
     },
     async writePrompt(shot) {
-      const res = await fetch("/api/prompt", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ shot, engine: custom ? { type: "custom", ...engine } : null }) });
+      const res = await fetch("/api/prompt", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ shot, engine: engineFor() }) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || res.statusText);
       return data.text;

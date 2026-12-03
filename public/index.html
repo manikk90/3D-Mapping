@@ -561,6 +561,14 @@
   }
 
   #previewWrap.collapsed #preview, #previewWrap.collapsed .btns, #previewWrap.collapsed #previewCam { display: none !important; }
+  .siwcBtn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; border-radius: 999px; background: #fff; color: #0d0d0d; border: 1px solid #fff; font-weight: 600; font-size: 14px; }
+  .siwcBtn:hover { background: #ececec; }
+  .gptPanel { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+  .gptPanel .field { width: 100%; }
+  .gptErr { color: #ff9aa8; }
+  .btnLink { display: inline-flex; align-items: center; padding: 6px 12px; border-radius: 10px; border: 1px solid var(--stroke); color: var(--text); text-decoration: none; font-size: 13px; }
+  .btnLink:hover { background: var(--glass-hi); }
+  #status a { color: var(--accent-2, #4fd1c5); }
   /* ---- audit fixes: video layout, touch targets, focus, reduced motion (keep last) ---- */
   body[data-mode=video].ah-insp #insp { bottom: max(var(--gap), 46vh); }
   :focus-visible { outline: 2px solid #b9b0ff; outline-offset: 2px; }

@@ -10,6 +10,9 @@ const MODES = [
 ];
 const ago = (t) => { const s = (Date.now() - t) / 1000; return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`; };
 
+let gptMessage = null;
+addEventListener("message", (e) => { if (e.data?.wb === "chatgpt") gptMessage?.(); });
+
 export function initHome(app) {
   const { h } = app;
   let el = null;
@@ -69,7 +72,10 @@ export function initHome(app) {
     const env = app.hostEnv || { host: "static" };
     const ui = app.ui;
     const eng = { type: "default", base_url: "http://localhost:11434/v1", model: "", api_key: "", ...ui.engine };
+    // show the engine that's really in use (Claude API without a key on the server means the offline demo)
+    if (env.host === "server" && eng.type === "default" && !env.status?.agent) eng.type = "offline";
     const status = h("span", { className: "note" });
+    const gpt = chatgptPanel(eng, () => draw());
     const radio = (value, label, note, disabled = false) => h("label", { className: "radioRow" + (disabled ? " disabled" : "") },
       h("input", { type: "radio", name: "engine", value, checked: eng.type === value, disabled, onchange: () => { eng.type = value; draw(); } }),
       h("span", {}, h("b", {}, label), note ? h("span", { className: "note" }, note) : null));
@@ -77,8 +83,11 @@ export function initHome(app) {
     const draw = () => {
       const engines = env.host === "artifact" ? [
         radio("default", "Claude (your claude.ai account)", "Runs inside claude.ai; the page asks once for permission."),
+        radio("chatgpt", "ChatGPT (your ChatGPT plan)", "Continue with ChatGPT works in the local app: OpenAI only lets it sign in on your own computer, not on a claude.ai page. Run World Builder with npm start (steps under “ChatGPT & web AI apps” below), then pick this there.", true),
         radio("offline", "Offline demo", "Keyword templates, no AI."),
       ] : env.host === "server" ? [
+        radio("chatgpt", "ChatGPT (your ChatGPT plan)", "Continue with ChatGPT. No API key: World Builder runs on your Go, Plus, Pro or Business plan."),
+        eng.type === "chatgpt" ? gpt.el : null, // the sign-in sits right under its option
         radio("default", "Claude API", env.status?.agent ? "Using the server's ANTHROPIC_API_KEY." : "No ANTHROPIC_API_KEY on the server yet.", !env.status?.agent),
         radio("custom", "Local or other model", "Any OpenAI-compatible endpoint: Ollama, LM Studio, vLLM, a hosted gateway…"),
         radio("offline", "Offline demo", "Keyword templates, no AI."),
@@ -105,13 +114,72 @@ export function initHome(app) {
         mcpSection(env),
         chatgptSection(env),
         h("div", { className: "btns", style: "justify-content:flex-end" }, h("button", { onclick: app.closeModal }, "Cancel"), h("button", { className: "primary", onclick: () => {
+          if (eng.type === "chatgpt" && !gpt.connected()) { gpt.nudge(); return; }
+          const firstGpt = eng.type === "chatgpt" && !ui.chatgptIntro;
           ui.engine = { ...eng }; app.saveUI(); app.applyAgent(); app.closeModal();
+          if (firstGpt) { ui.chatgptIntro = true; app.saveUI(); planIntro(); return; }
           app.notify({ title: "AI engine updated", body: app.agent.note || (app.agent.mode === "sample" ? "Claude in claude.ai." : "Claude API."), ms: 3000 });
         } }, "Save")),
       );
     };
     app.box.replaceChildren(h("h3", {}, "⚙ AI engine & MCP", h("button", { onclick: app.closeModal }, "✕")), body);
     draw();
+    if (env.host === "server") gpt.refresh();
+    app.modal.classList.add("show");
+  }
+  // ---------- Continue with ChatGPT (local app) ----------
+  // Sign-in runs on the local server (OpenAI requires the 127.0.0.1 callback and keeps tokens off the page).
+  function chatgptPanel(eng, redraw) {
+    const el = h("div", { className: "customEngine gptPanel" }, h("span", { className: "note" }, "Checking your ChatGPT sign-in…"));
+    let st = null, poll = 0;
+    const post = (u) => fetch(u, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).then((r) => r.json());
+    async function refresh() {
+      try { st = await (await fetch("/api/chatgpt/status")).json(); } catch { st = { connected: false, error: "The local server didn't answer. Is npm start still running?" }; }
+      draw();
+    }
+    function draw() {
+      if (!st) return;
+      if (!st.connected) {
+        el.replaceChildren(...[
+          h("button", { className: "siwcBtn", "data-oai-siwc-button": "", onclick: start }, "Continue with ChatGPT"),
+          h("div", { className: "note" }, "Sign in with your ChatGPT account and World Builder's AI requests count toward your ChatGPT plan (Go, Plus, Pro or Business). No API key, nothing to install. World Builder can't see your ChatGPT chats or memories."),
+          st.error ? h("div", { className: "note gptErr" }, st.error) : null].filter(Boolean));
+        return;
+      }
+      eng.models = st.models || [];
+      if (!eng.models.some((m) => m.value === eng.model)) eng.model = eng.models[0]?.value || "";
+      el.replaceChildren(
+        h("div", { className: "remoteOk" }, `✅ Signed in${st.user?.email ? " as " + st.user.email : ""} · using your ChatGPT plan`),
+        eng.models.length ? app.field("Model", h("select", { onchange: (e) => (eng.model = e.target.value) }, eng.models.map((m) => h("option", { value: m.value, selected: m.value === eng.model }, m.label))))
+          : h("div", { className: "note" }, st.error || "No models are listed for this account yet."),
+        h("div", { className: "btns" },
+          h("a", { className: "btnLink", href: st.manage_usage, target: "_blank", rel: "noopener" }, "Manage usage ↗"),
+          h("button", { onclick: async () => { await post("/api/chatgpt/logout"); refresh(); } }, "Sign out")));
+    }
+    async function start() {
+      let url;
+      try { ({ url } = await post("/api/chatgpt/login")); } catch { st = { connected: false, error: "The local server didn't answer." }; return draw(); }
+      // a popup keeps World Builder open; if the browser blocks it, a new tab works the same way
+      const win = window.open(url, "wb-chatgpt", "width=520,height=760") || window.open(url, "_blank");
+      el.replaceChildren(h("div", { className: "note" }, "Finish signing in in the ChatGPT window, then come back here."),
+        h("div", { className: "btns" }, h("button", { onclick: refresh }, "I've signed in"), win ? null : h("a", { className: "btnLink", href: url, target: "_blank", rel: "noopener" }, "Open the sign-in page ↗")));
+      clearInterval(poll);
+      let n = 0;
+      poll = setInterval(async () => {
+        if (!el.isConnected || ++n > 240) return clearInterval(poll);
+        try { const s = await (await fetch("/api/chatgpt/status")).json(); if (s.connected) { clearInterval(poll); st = s; draw(); } } catch {}
+      }, 1500);
+    }
+    gptMessage = () => refresh();
+    return { el, refresh, connected: () => Boolean(st?.connected), nudge: () => { st = { ...(st || {}), connected: false, error: "Continue with ChatGPT first, then Save." }; draw(); } };
+  }
+  // OpenAI asks apps to say clearly, once, that requests now use the person's ChatGPT plan.
+  function planIntro() {
+    app.box.replaceChildren(h("h3", {}, "You're using your ChatGPT plan", h("button", { onclick: app.closeModal }, "✕")),
+      h("p", { className: "full" }, "World Builder's AI requests (building sets, planning boards, scene reviews, image prompts) now count toward your ChatGPT plan's usage. You can see it, and set a limit just for World Builder, in ChatGPT → Settings → Usage."),
+      h("div", { className: "btns full", style: "justify-content:flex-end" },
+        h("a", { className: "btnLink", href: "https://chatgpt.com/settings/usage", target: "_blank", rel: "noopener" }, "Manage usage ↗"),
+        h("button", { className: "primary", onclick: app.closeModal }, "Got it")));
     app.modal.classList.add("show");
   }
   function mcpSection(env) {

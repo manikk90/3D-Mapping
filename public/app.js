@@ -2865,6 +2865,9 @@ function say(cls, text, meta, img) {
   historyEl.scrollTop = historyEl.scrollHeight;
   // keep the viewport clear: show only the latest reply; the full log stays one click away
   if (cls !== "user") { $("#lastMsg").textContent = text; $("#lastMsg").className = cls === "err" ? "err" : ""; }
+  // ChatGPT plan errors come with the fix one click away
+  if (cls === "err" && /chatgpt\.com\/settings\/usage/.test(text)) notify({ title: "ChatGPT plan limit reached", body: "World Builder's share of your ChatGPT plan is used up for now.", kind: "err", ms: 10000, actions: [["Manage usage", () => open("https://chatgpt.com/settings/usage", "_blank", "noopener")]] });
+  else if (cls === "err" && /Continue with ChatGPT again|Not signed in to ChatGPT/.test(text)) notify({ title: "Sign in to ChatGPT again", body: "Your ChatGPT sign-in has expired.", kind: "err", ms: 10000, actions: [["Sign in", () => home.settings()]] });
   syncChatPill();
 }
 $("#lastMsg").onclick = () => setHistory(true);
@@ -2898,6 +2901,8 @@ function applyAgent() {
   $("#model").replaceChildren(...agent.models.map((m) => h("option", { value: m.value, selected: m.value === agent.defaultModel }, m.label)));
   $("#status").textContent = agent.note;
   // offline: say how to get the real AI, one click away (settings used to be reachable only from the main menu)
+  // ChatGPT plan: say so next to the composer, with a way to manage usage (OpenAI's sign-in guidelines)
+  if (agent.mode === "chatgpt") $("#status").replaceChildren("🟢 Using ChatGPT plan · ", h("a", { href: "https://chatgpt.com/settings/usage", target: "_blank", rel: "noopener" }, "Manage usage"));
   if (agent.mode === "offline" && hostEnv?.host === "server") $("#status").replaceChildren("Offline demo engine · ", h("button", { className: "link", onclick: () => home.settings() }, "⚙ Set up AI (Claude key or a local model)"));
   return agent;
 }

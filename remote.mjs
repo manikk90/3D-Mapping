@@ -6,7 +6,7 @@ import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-const DIR = join(process.cwd(), ".world-builder");
+const DIR = process.env.WB_DATA_DIR || join(process.cwd(), ".world-builder"); // tests point this at a temp folder
 const FILE = join(DIR, "remote-auth.json");
 const DAY = 86400000;
 const ACCESS_TTL = DAY;          // AI apps refresh silently with the refresh token

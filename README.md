@@ -14,7 +14,7 @@ ANTHROPIC_API_KEY=sk-ant-... npm start
 
 Open http://localhost:5173
 
-No Claude key? Open **⚙ AI & MCP** on the main menu and point it at a local model (Ollama, LM Studio…), or use the **offline demo**, a keyword generator that still runs the whole workflow (dining room, street, forest, island, castle, studio; "two people talking at a table" seats two characters).
+No Claude key? Open **⚙ AI & MCP** and pick **ChatGPT (your ChatGPT plan)** → **Continue with ChatGPT**: sign in with your ChatGPT account and World Builder runs on your Go, Plus, Pro or Business plan, no API key. Or point it at a local model (Ollama, LM Studio…), or use the **offline demo**, a keyword generator that still runs the whole workflow (dining room, street, forest, island, castle, studio; "two people talking at a table" seats two characters).
 
 Optional env: `MODEL` (default `claude-opus-5-5`; Sonnet 5.5 and Haiku 5.5 can also be picked in the UI), `EFFORT` (`low|medium|high`, default `medium`; Detailed builds always use `high`), `PORT` (default 5173), `HOST` (default `127.0.0.1`: the server only listens on this computer; set `HOST=0.0.0.0` only if you really want other devices on your network to reach it).
 
@@ -93,6 +93,7 @@ Everything lives in this browser (IndexedDB), so download a backup before cleari
 
 | Engine | Where |
 |---|---|
+| **ChatGPT (your ChatGPT plan)** | Local app. **Continue with ChatGPT** signs in with your ChatGPT account (OpenAI's *Sign in with ChatGPT* for open-source, locally hosted apps); building sets, planning boards, scene reviews and image prompts then run on your ChatGPT plan's usage. No API key, nothing to register. Pick the model in the chat bar. The composer shows "Using ChatGPT plan" with **Manage usage** (ChatGPT → Settings → Usage, where you can cap World Builder's share). Not available on the claude.ai page: OpenAI only lets this sign-in finish on your own computer. |
 | **Claude API** | Local app with `ANTHROPIC_API_KEY` set. Image → scene, free-form edits, Detailed builds. |
 | **Local or other model** | Any OpenAI-compatible endpoint, proxied by the local server. Ollama: endpoint `http://localhost:11434/v1`, model e.g. `qwen2.5:14b`. LM Studio: `http://localhost:1234/v1`. **Test connection** checks it. Big scenes need a capable model (roughly 14B+ with JSON output). |
 | **Claude on claude.ai** | The published Artifact: runs on the viewer's own Claude account, no key. |
@@ -128,6 +129,14 @@ claude mcp add world-builder -- node /path/to/world-builder/mcp-server.mjs
 Tools: `plan_board` (a story → planned, built and rendered storyboard by the app's engine), `set_board_plan` (build a board from a plan the AI app wrote, scenes may include full world JSON), `storyboard` (the annotated board as a PNG), `world_format` and `board_plan_format` (the formats and every shot-library id), `get_scene`, `set_scene`, `build_world`, `add_object`, `add_character` (with `face` to turn toward someone), `add_crowd`, `add_light`, `add_camera` (presets or explicit), `update_item`, `remove_item`, `animate_character`, `set_lock`, `check_scene` (QC: what looks wrong, optionally auto-fix), `list_shots` (shot type, lens, who is in frame, key light, ready prompt), `render_shot` (PNG), `render_board` (PNG). Locked items can't be moved or removed from MCP either.
 
 MCP needs the local app; the claude.ai Artifact can't run it.
+
+### Continue with ChatGPT: how it works
+
+1. `npm start`, open http://localhost:5173 → **⚙ AI & MCP** → **ChatGPT (your ChatGPT plan)** → **Continue with ChatGPT**.
+2. A ChatGPT window opens: sign in and allow World Builder. The first time, ChatGPT registers this World Builder on your computer as an app on your account (no developer account, no key).
+3. Back in World Builder: pick a model, **Save**. Done.
+
+Under the hood: OAuth 2.0 with PKCE against `auth.openai.com`, the sign-in returns to `http://127.0.0.1:<port>/auth/chatgpt/callback` on the local server, and requests go to OpenAI's Responses API with your token (`stream: true`, `store: false`). Tokens stay in `.world-builder/chatgpt.json` on your computer (git-ignored) and never reach the web page; **Sign out** revokes them. World Builder can't see your ChatGPT chats, memories or files. If your plan's share for World Builder runs out, it says so with a **Manage usage** button. Eligibility and limits are OpenAI's (Go, Plus, Pro and Business at the time of writing; Business admins must allow the app); see [Using your ChatGPT plan in other apps](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites). OpenAI offers this to open-source, locally hosted apps; a paid or hosted version of World Builder would need OpenAI's approval.
 
 ### ChatGPT and other web AI apps (remote MCP with one-click login)
 
@@ -217,6 +226,7 @@ Orbit view: left-drag rotate, right-drag pan, scroll zoom (toward the cursor), a
 ## How it works
 - `schema.mjs`: the world format (Zod), enforced with structured outputs on the Claude API.
 - `server.mjs`: Claude API and OpenAI-compatible engines, the image-prompt writer, the MCP bridge (SSE to the open tab), and the remote `/mcp` endpoint.
+- `chatgpt.mjs`: Continue with ChatGPT (sign-in, token refresh, model list, streamed Responses calls on the user's ChatGPT plan).
 - `mcp-tools.mjs`: the MCP tools, shared by `mcp-server.mjs` (stdio, for Claude Desktop / Code / Cursor) and `/mcp` (HTTP, for ChatGPT and web AI apps) · `remote.mjs`: OAuth login (dynamic registration, PKCE, Allow-in-app or code) and the network guard.
 - `public/app.js`: editor core (selection, placing, drag & drop, locks, keymap, inspector, chat, undo, projects).
 - `public/tabs.js` project tabs · `public/navgizmo.js` X/Y/Z axis gizmo · `public/snap.js` footprints and 🧲 magnetic snap · `public/qc.js` 🩺 scene check · `public/home.js` menu and ⚙ settings · `board.js` Quick Board · `video.js` + `anim.js` timeline and actions · `crowd.js` crowds.
